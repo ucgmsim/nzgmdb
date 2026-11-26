@@ -39,6 +39,7 @@ def compute_snr_for_single_mseed(
         Path to the output directory
     ko_directory : Path
         Path to the directory containing the Ko matrices
+        Not used since im-calculation 2026.9 builds the matrices itself (kept for the CLI)
     common_frequency_vector : np.ndarray, optional
         Common frequency vector to extract for SNR and FAS, by default None
     xml_dir : Path, optional
@@ -181,8 +182,7 @@ def compute_snr_for_single_mseed(
                 stats.delta,
                 tp,
                 frequencies=common_frequency_vector,
-                cores=1,
-                ko_directory=ko_directory,
+                bandwidth=cfg.Config().get_value("ko_bandwidth"),
             )
     except FileNotFoundError:
         skipped_record_dict = {

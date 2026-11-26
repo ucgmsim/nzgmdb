@@ -40,6 +40,7 @@ def calculate_im_for_record(
         The frequencies for calculating the Fourier amplitude spectrum
     ko_directory : Path
         The path to the directory containing the Konno-Ohmachi smoothing files
+        Not used since im-calculation 2026.9 builds the matrices itself (kept for the CLI)
 
     Returns
     -------
@@ -88,8 +89,7 @@ def calculate_im_for_record(
             intensity_measures,
             psa_periods,
             fas_frequencies,
-            cores=1,
-            ko_directory=ko_directory,
+            bandwidth=cfg.Config().get_value("ko_bandwidth"),
         )
 
     # Set a column for the record_id and then component and set at the front
