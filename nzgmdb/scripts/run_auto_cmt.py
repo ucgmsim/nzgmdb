@@ -10,14 +10,17 @@ import pandas as pd
 import typer
 from auto_cmt.run_cmt import DEFAULT_NZ_3DVM_PATH, DEFAULT_THREADS
 
-from nzgmdb.management import cmt_pipeline
-from nzgmdb.management.cmt_cleanup import (
+from nzgmdb.real_time.cmt import pipeline as cmt_pipeline
+from nzgmdb.real_time.cmt.cleanup import (
     cleanup_cmt_run,
     cleanup_gf_store,
     find_cmt_run_dirs,
     find_gf_store_dirs,
 )
-from nzgmdb.management.cmt_pipeline import DEFAULT_OUTLIER_VR_FLOOR, DEFAULT_OUTLIER_Z
+from nzgmdb.real_time.cmt.pipeline import (
+    DEFAULT_OUTLIER_VR_FLOOR,
+    DEFAULT_OUTLIER_Z,
+)
 from qcore import cli
 
 app = typer.Typer(pretty_exceptions_enable=False)

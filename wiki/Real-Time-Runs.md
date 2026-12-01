@@ -118,14 +118,19 @@ export SEISMIC_NOW_API_URL=http://localhost:8000/api
 
 ## 🧩 Code Layout
 
+The real-time code is in the `nzgmdb/real_time/` package. The scripts in `nzgmdb/scripts/` are only the command line interfaces.
+
 | Module | Role |
 |--------|------|
-| `scripts/real_time_eq_runs.py` | `run-event` / `poll-earthquake-data` CLI and pipeline steps |
-| `management/seismic_now.py` | Every SeismicNow request and the magnitude threshold |
-| `management/slack.py` | Slack API calls and the text of every Slack message |
-| `management/background.py` | Launches the Auto CMT in the background and reports when it finishes |
-| `management/cmt_pipeline.py` | The Auto CMT runs, outlier stations and selection |
-| `management/timing.py` | Step timings and profiling |
+| `real_time/pipeline.py` | `run_event` (basic and full passes) and `poll` |
+| `real_time/seismic_now.py` | Every SeismicNow request and the magnitude threshold |
+| `real_time/slack.py` | Slack API calls and the text of every Slack message |
+| `real_time/cmt/pipeline.py` | The Auto CMT runs, outlier stations and selection |
+| `real_time/cmt/launch.py` | Launches the Auto CMT in the background and reports when it finishes |
+| `real_time/cmt/cleanup.py` | Cleans up CMT run folders and Green's function stores |
+| `scripts/real_time_eq_runs.py` | CLI for `run-event` / `poll-earthquake-data` |
+| `scripts/run_auto_cmt.py`, `scripts/cleanup_old_cmts.py` | CLIs for the Auto CMT and its cleanup |
+| `management/timing.py` | Step timings and profiling (shared) |
 | `data_retrieval/geonet.py` | `fetch_quake`, the GeoNet quake API |
 
 Logs use Python `logging` at INFO level, with a timestamp on each line.

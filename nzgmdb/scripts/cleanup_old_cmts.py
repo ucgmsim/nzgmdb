@@ -7,7 +7,7 @@ from typing import Annotated
 
 import typer
 
-from nzgmdb.management.cmt_cleanup import (
+from nzgmdb.real_time.cmt.cleanup import (
     cleanup_cmt_run,
     cleanup_gf_store,
     find_cmt_run_dirs,

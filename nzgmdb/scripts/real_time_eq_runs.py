@@ -2,123 +2,17 @@
 Script to run the NZGMDB pipeline for a specific event in near-real-time mode.
 """
 
-import datetime
-import io
 import logging
-import shutil
-import time
 from pathlib import Path
 from typing import Annotated
 
-import pandas as pd
-import requests
 import typer
 
-from nzgmdb.data_processing import process_observed
-from nzgmdb.data_retrieval import geonet
 from nzgmdb.management import config as cfg
-from nzgmdb.management import custom_errors, file_structure, seismic_now, slack
-from nzgmdb.management.background import launch_cmt_background
-from nzgmdb.management.timing import StepTimer, profile_to, safe_write_timings
-from nzgmdb.scripts import run_gmc, run_nzgmdb
+from nzgmdb.real_time import pipeline
 from qcore import cli
 
 app = typer.Typer(pretty_exceptions_enable=False)
-logger = logging.getLogger(__name__)
-
-# Written into the event directory by run_event
-NZGMDB_TIMINGS_FILENAME = "nzgmdb_timings.csv"
-NZGMDB_PROFILE_FILENAME = "nzgmdb_profile.prof"
-
-# Seconds to wait for the GeoNet quakesearch catalogue
-GEONET_SEARCH_TIMEOUT_S = 60
-# Seconds between polls for new events
-POLL_INTERVAL_S = 60
-
-
-def download_earthquake_data(
-    start_date: datetime, end_date: datetime, mag_filter: float
-) -> pd.DataFrame:
-    """
-    Download the earthquake data from the GeoNet API
-
-    Parameters
-    ----------
-    start_date : datetime
-        Start date to download the data
-    end_date : datetime
-        End date to download the data
-    mag_filter : float
-        Minimum magnitude to filter the data
-
-    Returns
-    -------
-    pd.DataFrame
-        Dataframe containing the earthquake data
-
-    Raises
-    ------
-    requests.HTTPError
-        If GeoNet returns an error.
-    """
-    config = cfg.Config()
-    response = requests.get(
-        f"{config.get_url('geonet_url')}/csv",
-        params={
-            # Bounding box for New Zealand
-            "bbox": ",".join(str(coord) for coord in config.get_value("bbox")),
-            "startdate": start_date.strftime("%Y-%m-%dT%H:%M:%S"),
-            "enddate": end_date.strftime("%Y-%m-%dT%H:%M:%S"),
-        },
-        timeout=GEONET_SEARCH_TIMEOUT_S,
-    )
-    response.raise_for_status()
-
-    # Read the response into a dataframe
-    df = pd.read_csv(io.StringIO(response.text))
-
-    # Filter by magnitude
-    df = df[df["magnitude"] >= mag_filter]
-
-    return df
-
-
-def update_eq_source_table(
-    event_dir: Path,
-) -> dict:
-    """
-    Update the earthquake source table with the latest data, such as
-    magnitude, latitude, longitude, and depth.
-
-    Parameters
-    ----------
-    event_dir : Path
-        The event directory
-
-    Returns
-    -------
-    dict
-        The latest GeoNet values from geonet.fetch_quake
-    """
-    flatfile_dir = file_structure.get_flatfile_dir(event_dir)
-    eq_source_ffp = (
-        flatfile_dir / file_structure.PreFlatfileNames.EARTHQUAKE_SOURCE_TABLE_GEONET
-    )
-    eq_source_df = pd.read_csv(eq_source_ffp)
-
-    evid = eq_source_df["evid"].values[0]
-
-    # Get the latest data
-    event_info = geonet.fetch_quake(evid)
-
-    # Update the data
-    for column in ["mag", "lat", "lon", "depth"]:
-        eq_source_df[column] = event_info[column]
-
-    # Save the updated data
-    eq_source_df.to_csv(eq_source_ffp, index=False)
-
-    return event_info
 
 
 @cli.from_docstring(app)
@@ -175,291 +69,19 @@ def run_event(
     bool
         True if the event was processed, False if the event was skipped.
     """
-    timer = StepTimer()
-    thread = slack.EventThread()
-    profile_ffp = event_dir / NZGMDB_PROFILE_FILENAME if profile else None
-    try:
-        with profile_to(profile_ffp):
-            return _run_event(
-                event_id,
-                event_dir,
-                gm_classifier_dir,
-                conda_sh,
-                gmc_activate,
-                gmc_predict_activate,
-                ko_matrix_path,
-                nzcvm_data_ffp,
-                add_seismic_now,
-                machine,
-                timer,
-                thread,
-            )
-    except Exception as exc:
-        # Report the crash in the event's thread (if started), then let it propagate
-        last_step = timer.rows[-1]["step"] if timer.rows else "start"
-        thread.reply(slack.format_crash(last_step, exc))
-        thread.set_status(slack.STATUS_FAILED)
-        raise
-    finally:
-        # Time since the last finished step (early return, error or final checks)
-        timer.lap("other")
-        # Skipped events may have had their event directory removed
-        safe_write_timings(timer.to_dataframe(), event_dir / NZGMDB_TIMINGS_FILENAME)
-
-
-def _run_event(
-    event_id: str,
-    event_dir: Path,
-    gm_classifier_dir: Path,
-    conda_sh: Path,
-    gmc_activate: str,
-    gmc_predict_activate: str,
-    ko_matrix_path: Path,
-    nzcvm_data_ffp: Path,
-    add_seismic_now: bool,
-    machine: cfg.MachineName,
-    timer: StepTimer,
-    thread: slack.EventThread,
-) -> bool:
-    """
-    Run the NZGMDB pipeline steps for run_event, recording each step's time.
-
-    Parameters
-    ----------
-    event_id : str
-        The event ID.
-    event_dir : Path
-        The directory for the event to output to.
-    gm_classifier_dir : Path
-        Directory for gm_classifier.
-    conda_sh : Path
-        Path to the conda.sh script for environment activation.
-    gmc_activate : str
-        Command to activate gmc environment.
-    gmc_predict_activate : str
-        Command to activate gmc_predict environment.
-    ko_matrix_path : Path
-        Path to the KO matrix directory.
-    nzcvm_data_ffp : Path
-        File path to the nzcvm data directory.
-    add_seismic_now : bool
-        Whether to add the event to SeismicNow.
-    machine : cfg.MachineName
-        The machine name to use for the number of processes.
-    timer : StepTimer
-        Timer each finished step is recorded in.
-    thread : slack.EventThread
-        Slack thread for the event, started here when add_seismic_now is set.
-
-    Returns
-    -------
-    bool
-        True if the event was processed, False if the event was skipped.
-    """
-    try:
-        config = cfg.Config()
-        # Execute custom pipeline
-        run_nzgmdb.generate_site_table_basin(event_dir, nzcvm_data_ffp)
-        timer.lap("site_table")
-        # Get geonet data
-        run_nzgmdb.fetch_geonet_data(
-            event_dir,
-            None,
-            None,
-            config.get_n_procs(machine, cfg.WorkflowStep.GEONET),
-            only_event_ids=[event_id],
-            real_time=True,
-            mp_sites=True,
-        )
-        timer.lap("geonet_data")
-        flatfile_dir = file_structure.get_flatfile_dir(event_dir)
-
-        # Extract waveforms
-        run_nzgmdb.extract_waveforms(
-            event_dir,
-            flatfile_dir
-            / file_structure.PreFlatfileNames.STATION_EXTRACTION_TABLE_GEONET,
-            config.get_n_procs(machine, cfg.WorkflowStep.EXTRACTION),
-            real_time=True,
-        )
-        timer.lap("extract_waveforms")
-
-        if add_seismic_now:
-            # Update with latest info
-            event_info = update_eq_source_table(event_dir)
-
-            if seismic_now.is_below_threshold(event_info):
-                logger.info(
-                    "Event %s skipped: %s",
-                    event_id,
-                    seismic_now.below_threshold_reason(event_info),
-                )
-                return False
-
-            # Start the event's slack thread to indicate the event is being processed
-            thread.start(
-                slack.STATUS_PROCESSING,
-                slack.format_event_summary(event_id, **event_info),
-            )
-            timer.lap("seismic_now_start")
-
-        # Tectonic types
-        eq_source_ffp = (
-            flatfile_dir
-            / file_structure.PreFlatfileNames.EARTHQUAKE_SOURCE_TABLE_GEONET
-        )
-        eq_tect_domain_ffp = (
-            flatfile_dir
-            / file_structure.PreFlatfileNames.EARTHQUAKE_SOURCE_TABLE_TECTONIC
-        )
-        run_nzgmdb.merge_tect_domain(
-            eq_source_ffp,
-            eq_tect_domain_ffp,
-            config.get_n_procs(machine, cfg.WorkflowStep.TEC_DOMAIN),
-        )
-        timer.lap("tect_domain")
-        # Process the records
-        process_observed.process_mseeds_to_txt(
-            event_dir,
-            None,
-            None,
-            None,
-            config.get_n_procs(machine, cfg.WorkflowStep.PROCESS),
-        )
-        timer.lap("process_mseeds_basic")
-        # Run IM_calculation
-        run_nzgmdb.run_im_calculation(
-            event_dir,
-            n_procs=config.get_n_procs(machine, cfg.WorkflowStep.IM),
-            force_recompute=True,
-        )
-        timer.lap("im_calculation_basic")
-        # Calculate distances
-        run_nzgmdb.distances.calc_distances(
-            event_dir, config.get_n_procs(machine, cfg.WorkflowStep.DISTANCES)
-        )
-        timer.lap("distances_basic")
-        # Calculate Aftershocks (Not valid, however is fast and needed for pipeline in marge flatfiles)
-        run_nzgmdb.calculate_aftershocks(
-            event_dir,
-        )
-        timer.lap("aftershocks_basic")
-
-        # Merge the flatfiles
-        run_nzgmdb.merge_flat_files(event_dir)
-        timer.lap("merge_flatfiles_basic")
-
-    except custom_errors.NoStationsError:
-        logger.info("Event %s has no stations, skipping", event_id)
-        # Remove the event directory
-        shutil.rmtree(event_dir)
-        return False
-
-    if add_seismic_now:
-        event_info = update_eq_source_table(event_dir)
-        if seismic_now.is_below_threshold(event_info):
-            reason = seismic_now.below_threshold_reason(event_info)
-            logger.info("Event %s not added to SeismicNow: %s", event_id, reason)
-            thread.reply(f"🗑️ Not added to SeismicNow: {reason}")
-            thread.set_status(
-                slack.STATUS_REMOVED, slack.format_event_summary(event_id, **event_info)
-            )
-            return False
-        if not seismic_now.add_event(event_id, event_info, thread):
-            return False
-        timer.lap("seismic_now_add")
-
-    # Continue the rest of the pipeline
-    run_phasenet_script_ffp = (
-        Path(__file__).parent.parent / "phase_arrival/run_phasenet.py"
-    )
-    phase_n_procs = config.get_n_procs(machine, cfg.WorkflowStep.PHASE_TABLE)
-    run_nzgmdb.make_phase_arrival_table(
-        event_dir,
-        run_phasenet_script_ffp,
-        conda_sh,
-        gmc_activate,
-        phase_n_procs,
-    )
-    timer.lap("phase_arrival")
-
-    phase_table_path = (
-        flatfile_dir / file_structure.PreFlatfileNames.PHASE_ARRIVAL_TABLE
-    )
-    snr_fas_output_dir = file_structure.get_snr_fas_dir(event_dir)
-    run_nzgmdb.calculate_snr(
-        event_dir,
-        phase_table_path,
-        flatfile_dir,
-        snr_fas_output_dir,
-        config.get_n_procs(machine, cfg.WorkflowStep.SNR),
-    )
-    timer.lap("snr")
-
-    waveform_dir = file_structure.get_waveform_dir(event_dir)
-    run_nzgmdb.calc_fmax(
-        event_dir,
-        flatfile_dir,
-        waveform_dir,
-        snr_fas_output_dir,
-        n_procs=config.get_n_procs(machine, cfg.WorkflowStep.FMAX),
-    )
-    timer.lap("fmax")
-
-    run_gmc.run_gmc_processing(
+    return pipeline.run_event(
+        event_id,
         event_dir,
         gm_classifier_dir,
-        ko_matrix_path,
         conda_sh,
         gmc_activate,
         gmc_predict_activate,
-        config.get_n_procs(machine, cfg.WorkflowStep.GMC),
-        allow_empty=True,
+        ko_matrix_path,
+        nzcvm_data_ffp,
+        add_seismic_now,
+        machine,
+        profile,
     )
-    timer.lap("gmc")
-
-    run_nzgmdb.process_records(
-        event_dir, n_procs=config.get_n_procs(machine, cfg.WorkflowStep.PROCESS)
-    )
-    timer.lap("process_records")
-
-    run_nzgmdb.run_im_calculation(
-        event_dir,
-        n_procs=config.get_n_procs(machine, cfg.WorkflowStep.IM),
-        # Records were reprocessed with the GMC fmin / fmax under the same record_ids
-        force_recompute=True,
-    )
-    timer.lap("im_calculation")
-
-    # Calculate distances
-    run_nzgmdb.distances.calc_distances(
-        event_dir, config.get_n_procs(machine, cfg.WorkflowStep.DISTANCES)
-    )
-
-    run_nzgmdb.merge_flat_files(event_dir)
-    timer.lap("merge_flatfiles")
-
-    if add_seismic_now:
-        event_info = update_eq_source_table(event_dir)
-        if seismic_now.is_below_threshold(event_info):
-            seismic_now.remove_event(event_id, event_info, thread)
-            return False
-        if not seismic_now.update_event(event_id, event_info, thread):
-            return False
-        timer.lap("seismic_now_update")
-
-        # Event is finalised on SeismicNow, launch the multi-run 1-D CMT pipeline
-        # as a detached background process
-        launch_cmt_background(
-            event_id,
-            eq_source_ffp,
-            file_structure.get_cmt_dir(event_dir),
-            slack_thread=thread,
-            update_seismic_now=True,
-        )
-        timer.lap("launch_cmt")
-
-    return True
 
 
 @cli.from_docstring(app)
@@ -509,67 +131,18 @@ def poll_earthquake_data(
     profile : bool, optional
         Write a cProfile dump for each event's NZGMDB run (default is True).
     """
-    # Events that were skipped (no stations, below the threshold) or crashed,
-    # so they are not run again
-    skipped_events = set()
-    min_mag = cfg.Config().get_value("real_time_min_mag")
-
-    init_start_date = None
-    while True:
-        # Get the last 10 minutes worth of data and check if there are any new events
-        end_date = datetime.datetime.now(datetime.UTC) - datetime.timedelta(minutes=1)
-        # If an event was just executed, ensures we capture any events that may have been missed during the execution
-        start_date = (
-            end_date - datetime.timedelta(minutes=10)
-            if init_start_date is None
-            else init_start_date
-        )
-        init_start_date = None
-
-        try:
-            geonet_df = download_earthquake_data(start_date, end_date, min_mag)
-        except (requests.RequestException, ValueError) as exc:
-            # GeoNet down temporarily, retry the same window next poll
-            logger.warning("Could not get the earthquake data, retrying: %s", exc)
-            geonet_df = pd.DataFrame()
-            init_start_date = start_date
-
-        if not geonet_df.empty:
-            # Run every event
-            for event_id in geonet_df["publicid"].astype(str).values:
-                event_dir = main_dir / event_id
-                if event_dir.exists() or event_id in skipped_events:
-                    logger.debug("Event %s already run", event_id)
-                    continue
-                event_dir.mkdir()
-
-                try:
-                    result = run_event(
-                        event_id,
-                        event_dir,
-                        gm_classifier_dir,
-                        conda_sh,
-                        gmc_activate,
-                        gmc_predict_activate,
-                        ko_matrix_path,
-                        nzcvm_data_ffp,
-                        add_seismic_now,
-                        machine,
-                        profile,
-                    )
-                except Exception:  # noqa: BLE001
-                    # Already reported in the event's Slack thread, keep polling
-                    logger.exception("Event %s crashed", event_id)
-                    skipped_events.add(event_id)
-                else:
-                    if not result:
-                        # The event directory may already be removed
-                        if event_dir.exists():
-                            shutil.rmtree(event_dir)
-                        skipped_events.add(event_id)
-                init_start_date = end_date
-
-        time.sleep(POLL_INTERVAL_S)
+    pipeline.poll(
+        main_dir,
+        gm_classifier_dir,
+        conda_sh,
+        gmc_activate,
+        gmc_predict_activate,
+        ko_matrix_path,
+        nzcvm_data_ffp,
+        add_seismic_now,
+        machine,
+        profile,
+    )
 
 
 if __name__ == "__main__":

@@ -1,6 +1,6 @@
 # Auto CMT
 
-`nzgmdb/scripts/run_auto_cmt.py` (CLI) with `nzgmdb/management/cmt_pipeline.py` (logic) runs an automated 1-D centroid moment tensor (CMT) inversion for one event. It runs the inversion three ways and keeps the best solution. The inversion itself comes from the [`cmt_solutions`](https://github.com/ucgmsim/cmt_solutions) package (`auto_cmt.run_cmt`), which uses BayesISOLA.
+`nzgmdb/scripts/run_auto_cmt.py` (CLI) with `nzgmdb/real_time/cmt/` (logic) runs an automated 1-D centroid moment tensor (CMT) inversion for one event. It runs the inversion three ways and keeps the best solution. The inversion itself comes from the [`cmt_solutions`](https://github.com/ucgmsim/cmt_solutions) package (`auto_cmt.run_cmt`), which uses BayesISOLA.
 
 The real-time pipeline (`real_time_eq_runs.py`) launches it in the background once an event is finalised in SeismicNow, and posts the result to the event's Slack thread. You can also run it by hand for any past event.
 

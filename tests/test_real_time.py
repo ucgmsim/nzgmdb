@@ -10,7 +10,8 @@ import pytest
 import requests
 
 from nzgmdb.management import config as cfg
-from nzgmdb.management import seismic_now, slack, timing
+from nzgmdb.management import timing
+from nzgmdb.real_time import seismic_now, slack
 
 EVENT_INFO = {
     "mag": 4.2,

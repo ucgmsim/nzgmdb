@@ -12,7 +12,8 @@ from pathlib import Path
 
 import pandas as pd
 
-from nzgmdb.management import file_structure, slack
+from nzgmdb.management import file_structure
+from nzgmdb.real_time import slack
 
 logger = logging.getLogger(__name__)
 
@@ -22,7 +23,7 @@ LOG_TAIL_LINES = 20
 # Most traceback frame lines kept in the Slack failure message
 TRACEBACK_FRAME_LINES = 6
 
-# Printed by management.cmt_pipeline when the pipeline fails, followed by the
+# Printed by real_time.cmt.pipeline when the pipeline fails, followed by the
 # last finished step. Kept here so importing this module doesn't import BayesISOLA
 CMT_FAILED_STEP_MARKER = "[run_auto_cmt] FAILED after step: "
 
@@ -251,7 +252,7 @@ def launch_cmt_background(
     """
     Launch the multi-run 1-D CMT pipeline for one event as a detached background process.
 
-    The pipeline runs from ``nzgmdb.scripts.run_auto_cmt`` (``management.cmt_pipeline``) (all-stations,
+    The pipeline runs from ``nzgmdb.scripts.run_auto_cmt`` (``real_time.cmt.pipeline``) (all-stations,
     azimuth-control and outlier-dropped deviatoric runs, then selection of
     the best solution), so this function only launches and reports on it.
     The subprocess is started in its own session (``start_new_session=True``),

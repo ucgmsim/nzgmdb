@@ -7,10 +7,10 @@ from pathlib import Path
 import pandas as pd
 import pytest
 
-from nzgmdb.management import cmt_cleanup
 from nzgmdb.management.file_structure import CMTFileNames
+from nzgmdb.real_time.cmt import cleanup as cmt_cleanup
 
-cmt_pipeline = pytest.importorskip("nzgmdb.management.cmt_pipeline")
+cmt_pipeline = pytest.importorskip("nzgmdb.real_time.cmt.pipeline")
 
 
 def make_run_dir(run_dir: Path) -> Path:

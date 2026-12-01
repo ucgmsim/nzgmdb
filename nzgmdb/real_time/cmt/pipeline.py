@@ -29,10 +29,11 @@ from auto_cmt.run_cmt import (
 from auto_cmt.timing import TIMINGS_FILENAME as STAGE_TIMINGS_FILENAME
 
 from nzgmdb.data_retrieval import geonet
-from nzgmdb.management import file_structure, seismic_now, slack
-from nzgmdb.management.background import CMT_FAILED_STEP_MARKER
-from nzgmdb.management.cmt_cleanup import cleanup_cmt_run, cleanup_gf_store
+from nzgmdb.management import file_structure
 from nzgmdb.management.timing import StepTimer, format_duration, safe_write_timings
+from nzgmdb.real_time import seismic_now, slack
+from nzgmdb.real_time.cmt.cleanup import cleanup_cmt_run, cleanup_gf_store
+from nzgmdb.real_time.cmt.launch import CMT_FAILED_STEP_MARKER
 
 logger = logging.getLogger(__name__)
 
@@ -833,7 +834,7 @@ def run_pipeline(
         timer.lap("figures")
 
     except Exception:
-        # Read by management.background for the Slack failure message, kept as
+        # Read by real_time.cmt.launch for the Slack failure message, kept as
         # a plain print so the line starts with the marker
         last_step = timer.rows[-1]["step"] if timer.rows else "start"
         print(f"{CMT_FAILED_STEP_MARKER}{last_step}", flush=True)

@@ -474,7 +474,7 @@ def format_cmt_run_record(record: dict[str, Any]) -> str:
     Parameters
     ----------
     record : dict
-        Run record after cmt_pipeline.run_until_solution.
+        Run record after real_time.cmt.pipeline.run_until_solution.
 
     Returns
     -------

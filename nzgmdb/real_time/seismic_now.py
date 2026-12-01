@@ -7,7 +7,7 @@ import logging
 import requests
 
 from nzgmdb.management import config as cfg
-from nzgmdb.management import slack
+from nzgmdb.real_time import slack
 
 logger = logging.getLogger(__name__)
 
