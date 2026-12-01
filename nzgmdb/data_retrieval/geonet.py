@@ -27,6 +27,9 @@ from nzgmdb.management import custom_errors, file_structure
 from nzgmdb.management.data_registry import NZGMDB_DATA
 from oq_wrapper import constants, estimations, wrapper
 
+# Seconds to wait for a GeoNet quake API response
+GEONET_API_TIMEOUT_S = 30
+
 
 class EventData(NamedTuple):
     """
@@ -935,3 +938,46 @@ def parse_geonet_information(
         flatfile_dir / file_structure.SkippedRecordFilenames.GEONET_SKIPPED_RECORDS,
         index=False,
     )
+
+
+def fetch_quake(event_id: str) -> dict:
+    """
+    Fetch the latest location, magnitude and quality of an event from the GeoNet quake API.
+
+    Parameters
+    ----------
+    event_id : str
+        GeoNet event/public ID.
+
+    Returns
+    -------
+    dict
+        The mag, lat, lon, depth, quality, locality and origin_time (UTC datetime)
+        of the event, matching the slack.format_event_summary arguments.
+
+    Raises
+    ------
+    ValueError
+        If the event is not in the GeoNet quake API.
+    """
+    response = requests.get(
+        f"{cfg.Config().get_url('geonet_quake_api_url')}/{event_id}",
+        headers={"Accept": "application/vnd.geo+json;version=2"},
+        timeout=GEONET_API_TIMEOUT_S,
+    )
+    response.raise_for_status()
+    features = response.json()["features"]
+    if not features:
+        raise ValueError(f"Event {event_id} not found in the GeoNet quake API")
+    feature = features[0]
+    properties = feature["properties"]
+
+    return {
+        "mag": properties["magnitude"],
+        "lat": feature["geometry"]["coordinates"][1],
+        "lon": feature["geometry"]["coordinates"][0],
+        "depth": properties["depth"],
+        "quality": properties["quality"],
+        "locality": properties.get("locality"),
+        "origin_time": pd.to_datetime(properties["time"], utc=True).to_pydatetime(),
+    }

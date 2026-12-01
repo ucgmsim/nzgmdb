@@ -7,20 +7,14 @@ import os
 import shutil
 from pathlib import Path
 
-# Matches auto_cmt.run_cmt.CMT_SOLUTION_FILENAME, kept as a plain string so
-# importing this module doesn't import BayesISOLA
-CMT_SOLUTION_FILENAME = "cmt_solution.csv"
-
-# Green's function store shared by the runs of an event (in the event's CMT
-# folder), only needed while the runs are going
-GF_STORE_DIRNAME = "gf_store"
+from nzgmdb.management.file_structure import CMTFileNames
 
 # Files/folders kept in a run folder by cleanup_cmt_run, plus any *.log file
 CLEANUP_KEEP = {
     "results",
     "figures",
     "html",
-    CMT_SOLUTION_FILENAME,
+    CMTFileNames.CMT_SOLUTION,
     "report.html",
     "index.html",
     "log.txt",
@@ -51,7 +45,7 @@ def find_cmt_run_dirs(path: Path) -> list[Path]:
             # Don't descend into a run folder (e.g. green/ is huge)
             dirnames[:] = []
         else:
-            dirnames[:] = [d for d in dirnames if d != GF_STORE_DIRNAME]
+            dirnames[:] = [d for d in dirnames if d != CMTFileNames.GF_STORE]
     return sorted(run_dirs)
 
 
@@ -75,9 +69,9 @@ def find_gf_store_dirs(path: Path) -> list[Path]:
         if (Path(dirpath) / "results" / "solution_summary.csv").is_file():
             dirnames[:] = []
             continue
-        if GF_STORE_DIRNAME in dirnames:
-            gf_store_dirs.append(Path(dirpath) / GF_STORE_DIRNAME)
-            dirnames.remove(GF_STORE_DIRNAME)
+        if CMTFileNames.GF_STORE in dirnames:
+            gf_store_dirs.append(Path(dirpath) / CMTFileNames.GF_STORE)
+            dirnames.remove(CMTFileNames.GF_STORE)
     return sorted(gf_store_dirs)
 
 
@@ -150,8 +144,8 @@ def cleanup_gf_store(gf_store_dir: Path, dry_run: bool = False) -> int:
     int
         Bytes deleted (or that would be deleted for a dry run).
     """
-    if gf_store_dir.name != GF_STORE_DIRNAME:
-        raise ValueError(f"{gf_store_dir} is not a {GF_STORE_DIRNAME} folder")
+    if gf_store_dir.name != CMTFileNames.GF_STORE:
+        raise ValueError(f"{gf_store_dir} is not a {CMTFileNames.GF_STORE} folder")
     size = _path_size(gf_store_dir)
     if dry_run:
         print(f"[dry-run] would delete {gf_store_dir} ({size / 1e6:.1f} MB)")

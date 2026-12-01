@@ -1,6 +1,6 @@
 # Auto CMT
 
-`nzgmdb/scripts/run_auto_cmt.py` runs an automated 1-D centroid moment tensor (CMT) inversion for one event. It runs the inversion three ways and keeps the best solution. The inversion itself comes from the [`cmt_solutions`](https://github.com/ucgmsim/cmt_solutions) package (`auto_cmt.run_cmt`), which uses BayesISOLA.
+`nzgmdb/scripts/run_auto_cmt.py` (CLI) with `nzgmdb/management/cmt_pipeline.py` (logic) runs an automated 1-D centroid moment tensor (CMT) inversion for one event. It runs the inversion three ways and keeps the best solution. The inversion itself comes from the [`cmt_solutions`](https://github.com/ucgmsim/cmt_solutions) package (`auto_cmt.run_cmt`), which uses BayesISOLA.
 
 The real-time pipeline (`real_time_eq_runs.py`) launches it in the background once an event is finalised in SeismicNow, and posts the result to the event's Slack thread. You can also run it by hand for any past event.
 
@@ -70,7 +70,7 @@ python -m nzgmdb.scripts.run_auto_cmt run-cmt-pipeline <event_id> <event_dir>/cm
 | `--slack-summary` | empty | Event summary shown in the Slack thread's parent message |
 | `--update-seismic-now` | off | Ask SeismicNow to apply the new CMT solution once the pipeline has finished |
 
-Slack messages need the `SLACK_BOT_TOKEN` and `SLACK_CHANNEL` environment variables. Without them, Slack calls are printed as failures and skipped, and the pipeline carries on. See [Real-Time Runs](Real-Time-Runs.md).
+Slack messages need the `SLACK_BOT_TOKEN` and `SLACK_CHANNEL` environment variables. Without them, Slack calls are logged as failures and skipped, and the pipeline carries on. See [Real-Time Runs](Real-Time-Runs.md).
 
 Disk use peaks at roughly 2 × 40 GB while runs 1 and 2 are running at the same time. Most of that is the Green's functions.
 

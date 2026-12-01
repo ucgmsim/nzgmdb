@@ -3,6 +3,7 @@ Step timing and profiling helpers for tracking where pipeline time is spent.
 """
 
 import cProfile
+import logging
 import os
 import sys
 import time
@@ -12,8 +13,7 @@ from pathlib import Path
 
 import pandas as pd
 
-TIMINGS_FILENAME = "timings.csv"
-PROFILE_FILENAME = "profile.prof"
+logger = logging.getLogger(__name__)
 
 # Forked worker processes would otherwise inherit an active profiler, slowing
 # them down while their profile data is thrown away
@@ -90,7 +90,7 @@ def safe_write_timings(timings_df: pd.DataFrame, timings_ffp: Path) -> None:
     try:
         timings_df.to_csv(timings_ffp, index=False)
     except OSError as exc:
-        print(f"[management.timing] could not write {timings_ffp}: {exc}")
+        logger.warning("Could not write %s: %s", timings_ffp, exc)
 
 
 @contextmanager
@@ -125,7 +125,7 @@ def profile_to(profile_ffp: Path | None) -> Iterator[None]:
             try:
                 profiler.dump_stats(profile_ffp)
             except OSError as exc:
-                print(f"[management.timing] could not write {profile_ffp}: {exc}")
+                logger.warning("Could not write %s: %s", profile_ffp, exc)
 
 
 def format_duration(seconds: float) -> str:

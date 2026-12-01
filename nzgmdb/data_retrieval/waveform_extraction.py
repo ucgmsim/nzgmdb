@@ -79,8 +79,9 @@ def get_inital_stream(
     Stream
         An ObsPy Stream object containing the waveform data for the specified parameters.
     """
-    # Ensure the end_time is at least 30 seconds in the past before running extraction
-    time_threshold = UTCDateTime.utcnow() - timedelta(seconds=30)
+    # Ensure the end_time is far enough in the past for the data to be available
+    min_delay_s = cfg.Config().get_value("real_time_min_delay_s")
+    time_threshold = UTCDateTime.utcnow() - timedelta(seconds=min_delay_s)
     if end_time > time_threshold:
         time.sleep(end_time - time_threshold)
 
@@ -900,7 +901,7 @@ def extract_station_info(
     if provider == "GEONET":
         # Get the Stream
         if real_time:
-            client = FDSN_Client(base_url=config.get_value("real_time_url"))
+            client = FDSN_Client(base_url=config.get_url("real_time_url"))
         else:
             client = FDSN_Client("GEONET")
         st = get_inital_stream(
@@ -1207,7 +1208,7 @@ def extract_waveforms(
     )
     config = cfg.Config()
     if real_time:
-        client = FDSN_Client(base_url=config.get_value("real_time_url"))
+        client = FDSN_Client(base_url=config.get_url("real_time_url"))
     else:
         client = FDSN_Client("GEONET")
 

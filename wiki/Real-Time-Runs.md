@@ -14,7 +14,9 @@ python -m nzgmdb.scripts.real_time_eq_runs poll-earthquake-data \
     <ko_matrix_path> <nzcvm_data_ffp> [--add-seismic-now] [--machine <machine>] [--no-profile]
 ```
 
-Every minute, this checks the GeoNet catalogue for M3.5+ events in the NZ bounding box over the last 10 minutes. It runs `run-event` for each new event in `<main_dir>/<event_id>/`. Events whose folder already exists are skipped. Events with no stations are remembered, so they are not run again.
+Every minute, this checks the GeoNet catalogue for events at or above `real_time_min_mag` (M3.5) in the NZ bounding box over the last 10 minutes. It runs `run-event` for each new event in `<main_dir>/<event_id>/`. Events whose folder already exists are skipped. Events with no stations are remembered, so they are not run again.
+
+The poller keeps going through errors. If GeoNet can't be reached, the same time window is retried on the next poll. If an event crashes, the error is logged (and posted to its Slack thread) and the event is not run again; its folder is kept for debugging.
 
 ### Run a single event
 
@@ -53,13 +55,13 @@ python -m nzgmdb.scripts.real_time_eq_runs run-event 2026p886116 /data/real_time
 ### 🔹 1. Basic pass
 1. [Fetching Site Table](Fetching-site-table.md)
 2. [Parse Geonet](Parse-Geonet.md) for this event only, using GeoNet's near-real-time FDSN service (`real_time_url` in `config.yaml`)
-3. [Waveform Extraction](Waveform-Extraction.md) with `--real-time`, which waits until each request's end time is at least 30 s old
+3. [Waveform Extraction](Waveform-Extraction.md) with `--real-time`, which waits until each request's end time is at least `real_time_min_delay_s` (30 s) old
 4. [Add Tectonic Domain](Add-Tectonic-Domain.md)
 5. Basic processing of the mseeds, without GMC fmin / fmax
 6. [IM Calculation](IM-Calculation.md) for every IM in `config.yaml` (including MMI)
 7. [Calculate Distances](Calculate-Distances.md), [Merge Aftershocks](Merge-Aftershocks.md) and [Merge flatfiles](Merge-Flatfiles.md)
 
-With `--add-seismic-now`, the event's latest GeoNet values are fetched, and it is added to SeismicNow at "basic" status with a Slack thread. Events at `best` quality below M3.5 are not added. An event with no stations is skipped and its folder is removed.
+With `--add-seismic-now`, the event's latest GeoNet values are fetched, and it is added to SeismicNow at "basic" status with a Slack thread. Events at `best` quality below `seismic_now_min_mag` (M3.5) are not added. An event with no stations is skipped and its folder is removed.
 
 ### 🔹 2. Full pass
 1. [Phase Arrival](Phase-Arrival.md), [Calculate SNR](Calculate-SNR.md) and [Calculate Fmax](Calculate-Fmax.md)
@@ -68,7 +70,7 @@ With `--add-seismic-now`, the event's latest GeoNet values are fetched, and it i
 4. IM Calculation again with `--force-recompute`, as the records were reprocessed under the same record IDs
 5. Calculate Distances, Merge Aftershocks and Merge flatfiles
 
-With `--add-seismic-now`, SeismicNow is updated with the final results. An event that has dropped below M3.5 at `best` quality is removed instead. After a successful update, the [Auto CMT](Auto-CMT.md) pipeline is launched in the background in `<event_dir>/cmt_1d/`.
+With `--add-seismic-now`, SeismicNow is updated with the final results. An event that has dropped below `seismic_now_min_mag` at `best` quality is removed instead. After a successful update, the [Auto CMT](Auto-CMT.md) pipeline is launched in the background in `<event_dir>/cmt_1d/`.
 
 Records with too little pre-event noise (common for triggered HN recordings of small events) are skipped by SNR and GMC. They stay in the flatfiles at basic processing.
 
@@ -83,7 +85,50 @@ export SLACK_BOT_TOKEN=<bot token>
 export SLACK_CHANNEL=<channel id>
 ```
 
-Each event gets one parent message showing its status and summary, with timestamped replies in its thread for each stage, failure or SeismicNow change. Slack errors are printed and never stop the pipeline. A crash in `run-event` is reported in the thread before it is raised.
+Each event gets one parent message showing its status and summary, with timestamped replies in its thread for each stage, failure or SeismicNow change. Slack errors are logged and never stop the pipeline. A crash in `run-event` is reported in the thread before it is raised.
+
+---
+
+## 🔧 Configuration
+
+The real-time settings are in `nzgmdb/config/config.yaml`:
+
+| Key | Default | Description |
+|-----|---------|-------------|
+| `real_time_min_mag` | 3.5 | Lowest magnitude run by `poll-earthquake-data` |
+| `seismic_now_min_mag` | 3.5 | Events at `best` quality below this are not kept on SeismicNow |
+| `real_time_min_delay_s` | 30 | Seconds a waveform request's end time must be in the past |
+
+Any `*_url` key can be overridden with an environment variable of the key in upper case, e.g. to point at a test SeismicNow:
+
+```bash
+export SEISMIC_NOW_API_URL=http://localhost:8000/api
+```
+
+| Env var | Default | Used for |
+|---------|---------|----------|
+| `SEISMIC_NOW_API_URL` | `https://quakecoresoft.canterbury.ac.nz/seismicnow/api` | Add / update / delete requests |
+| `SEISMIC_NOW_MAP_URL` | `https://quakecoresoft.canterbury.ac.nz/seismic_now/map` | SeismicNow link in Slack |
+| `GEONET_EVENT_URL` | `https://www.geonet.org.nz/earthquake` | GeoNet link in Slack |
+| `GEONET_QUAKE_API_URL` | `https://api.geonet.org.nz/quake` | Latest magnitude, location and quality |
+| `GEONET_URL` | `https://quakesearch.geonet.org.nz` | Polling for new events |
+| `REAL_TIME_URL` | `https://service-nrt.geonet.org.nz` | Near-real-time FDSN service |
+
+---
+
+## 🧩 Code Layout
+
+| Module | Role |
+|--------|------|
+| `scripts/real_time_eq_runs.py` | `run-event` / `poll-earthquake-data` CLI and pipeline steps |
+| `management/seismic_now.py` | Every SeismicNow request and the magnitude threshold |
+| `management/slack.py` | Slack API calls and the text of every Slack message |
+| `management/background.py` | Launches the Auto CMT in the background and reports when it finishes |
+| `management/cmt_pipeline.py` | The Auto CMT runs, outlier stations and selection |
+| `management/timing.py` | Step timings and profiling |
+| `data_retrieval/geonet.py` | `fetch_quake`, the GeoNet quake API |
+
+Logs use Python `logging` at INFO level, with a timestamp on each line.
 
 ---
 

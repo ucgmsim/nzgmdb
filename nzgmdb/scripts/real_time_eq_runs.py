@@ -4,6 +4,7 @@ Script to run the NZGMDB pipeline for a specific event in near-real-time mode.
 
 import datetime
 import io
+import logging
 import shutil
 import time
 from pathlib import Path
@@ -14,22 +15,25 @@ import requests
 import typer
 
 from nzgmdb.data_processing import process_observed
+from nzgmdb.data_retrieval import geonet
 from nzgmdb.management import config as cfg
-from nzgmdb.management import custom_errors, file_structure, slack
+from nzgmdb.management import custom_errors, file_structure, seismic_now, slack
 from nzgmdb.management.background import launch_cmt_background
-from nzgmdb.management.seismic_now import SEISMIC_NOW_URL, format_response_error
 from nzgmdb.management.timing import StepTimer, profile_to, safe_write_timings
 from nzgmdb.scripts import run_gmc, run_nzgmdb
 from qcore import cli
 
 app = typer.Typer(pretty_exceptions_enable=False)
+logger = logging.getLogger(__name__)
 
 # Written into the event directory by run_event
 NZGMDB_TIMINGS_FILENAME = "nzgmdb_timings.csv"
 NZGMDB_PROFILE_FILENAME = "nzgmdb_profile.prof"
 
-# Events at 'best' quality below this magnitude are not kept on SeismicNow
-SEISMIC_NOW_MIN_MAG = 3.5
+# Seconds to wait for the GeoNet quakesearch catalogue
+GEONET_SEARCH_TIMEOUT_S = 60
+# Seconds between polls for new events
+POLL_INTERVAL_S = 60
 
 
 def download_earthquake_data(
@@ -51,23 +55,24 @@ def download_earthquake_data(
     -------
     pd.DataFrame
         Dataframe containing the earthquake data
+
+    Raises
+    ------
+    requests.HTTPError
+        If GeoNet returns an error.
     """
-    # Format the dates in the required format
-    start_date_str = start_date.strftime("%Y-%m-%dT%H:%M:%S")
-    end_date_str = end_date.strftime("%Y-%m-%dT%H:%M:%S")
-
-    # Define bbox for New Zealand
     config = cfg.Config()
-    bbox = ",".join([str(coord) for coord in config.get_value("bbox")])
-
-    # Send API request for the last hour
-    geonet_url = config.get_value("geonet_url")
-    endpoint = f"{geonet_url}/csv?bbox={bbox}&startdate={start_date_str}&enddate={end_date_str}"
-    response = requests.get(endpoint)
-
-    # Check if the response is valid
-    if response.status_code != 200:
-        raise ValueError("Could not get the earthquake data")
+    response = requests.get(
+        f"{config.get_url('geonet_url')}/csv",
+        params={
+            # Bounding box for New Zealand
+            "bbox": ",".join(str(coord) for coord in config.get_value("bbox")),
+            "startdate": start_date.strftime("%Y-%m-%dT%H:%M:%S"),
+            "enddate": end_date.strftime("%Y-%m-%dT%H:%M:%S"),
+        },
+        timeout=GEONET_SEARCH_TIMEOUT_S,
+    )
+    response.raise_for_status()
 
     # Read the response into a dataframe
     df = pd.read_csv(io.StringIO(response.text))
@@ -76,40 +81,6 @@ def download_earthquake_data(
     df = df[df["magnitude"] >= mag_filter]
 
     return df
-
-
-def fetch_geonet_update(event_id: str) -> dict:
-    """
-    Fetch the earthquake data from the GeoNet API for the latest update
-    on location and magnitude with quality.
-
-    Parameters
-    ----------
-    event_id : str
-        The event ID to check.
-
-    Returns
-    -------
-    dict
-        The mag, lat, lon, depth, quality, locality and origin_time (UTC datetime)
-        of the event, matching the format_event_summary arguments.
-    """
-    url = f"https://api.geonet.org.nz/quake/{event_id}"
-    headers = {"Accept": "application/vnd.geo+json;version=2"}
-
-    r = requests.get(url, headers=headers)
-    feature = r.json()["features"][0]
-    properties = feature["properties"]
-
-    return {
-        "mag": properties["magnitude"],
-        "lat": feature["geometry"]["coordinates"][1],
-        "lon": feature["geometry"]["coordinates"][0],
-        "depth": properties["depth"],
-        "quality": properties["quality"],
-        "locality": properties.get("locality"),
-        "origin_time": pd.to_datetime(properties["time"], utc=True).to_pydatetime(),
-    }
 
 
 def update_eq_source_table(
@@ -127,7 +98,7 @@ def update_eq_source_table(
     Returns
     -------
     dict
-        The latest GeoNet values from fetch_geonet_update
+        The latest GeoNet values from geonet.fetch_quake
     """
     flatfile_dir = file_structure.get_flatfile_dir(event_dir)
     eq_source_ffp = (
@@ -138,7 +109,7 @@ def update_eq_source_table(
     evid = eq_source_df["evid"].values[0]
 
     # Get the latest data
-    event_info = fetch_geonet_update(evid)
+    event_info = geonet.fetch_quake(evid)
 
     # Update the data
     for column in ["mag", "lat", "lon", "depth"]:
@@ -148,23 +119,6 @@ def update_eq_source_table(
     eq_source_df.to_csv(eq_source_ffp, index=False)
 
     return event_info
-
-
-def is_below_threshold(event_info: dict) -> bool:
-    """
-    Check if an event is below the SeismicNow magnitude threshold at 'best' quality.
-
-    Parameters
-    ----------
-    event_info : dict
-        The latest GeoNet values from fetch_geonet_update
-
-    Returns
-    -------
-    bool
-        True if the event should not be on SeismicNow
-    """
-    return event_info["quality"] == "best" and event_info["mag"] < SEISMIC_NOW_MIN_MAG
 
 
 @cli.from_docstring(app)
@@ -243,10 +197,7 @@ def run_event(
     except Exception as exc:
         # Report the crash in the event's thread (if started), then let it propagate
         last_step = timer.rows[-1]["step"] if timer.rows else "start"
-        thread.reply(
-            f"❌ Processing crashed after step `{last_step}`: "
-            f"`{slack.format_error(exc)}`. SW team investigate"
-        )
+        thread.reply(slack.format_crash(last_step, exc))
         thread.set_status(slack.STATUS_FAILED)
         raise
     finally:
@@ -337,10 +288,11 @@ def _run_event(
             # Update with latest info
             event_info = update_eq_source_table(event_dir)
 
-            # Check if quality is best and magnitude is above threshold
-            if is_below_threshold(event_info):
-                print(
-                    f"Event {event_id} has quality 'best' but magnitude {event_info['mag']:.1f} is below threshold, skipping"
+            if seismic_now.is_below_threshold(event_info):
+                logger.info(
+                    "Event %s skipped: %s",
+                    event_id,
+                    seismic_now.below_threshold_reason(event_info),
                 )
                 return False
 
@@ -398,50 +350,22 @@ def _run_event(
         timer.lap("merge_flatfiles_basic")
 
     except custom_errors.NoStationsError:
-        print(f"Event {event_id} has no stations, skipping")
+        logger.info("Event %s has no stations, skipping", event_id)
         # Remove the event directory
         shutil.rmtree(event_dir)
         return False
 
     if add_seismic_now:
-        # Get updated values
         event_info = update_eq_source_table(event_dir)
-        summary = slack.format_event_summary(event_id, **event_info)
-        # Check if quality is best and magnitude is above threshold
-        if is_below_threshold(event_info):
-            print(
-                f"Event {event_id} has quality 'best' but magnitude {event_info['mag']:.2f} is below threshold, skipping"
+        if seismic_now.is_below_threshold(event_info):
+            reason = seismic_now.below_threshold_reason(event_info)
+            logger.info("Event %s not added to SeismicNow: %s", event_id, reason)
+            thread.reply(f"🗑️ Not added to SeismicNow: {reason}")
+            thread.set_status(
+                slack.STATUS_REMOVED, slack.format_event_summary(event_id, **event_info)
             )
-            thread.reply(
-                f"🗑️ Not added to SeismicNow: below the magnitude threshold "
-                f"(M{event_info['mag']:.2f} < {SEISMIC_NOW_MIN_MAG} at 'best' quality)"
-            )
-            thread.set_status(slack.STATUS_REMOVED, summary)
             return False
-
-        # Add the event to SeismicNow, with its slack thread for later replies
-        url = f"{SEISMIC_NOW_URL}earthquakes/add"
-        params = {"earthquake_id": event_id}
-        if thread.ts is not None:
-            params["slack_thread_ts"] = thread.ts
-
-        # Send a POST request to the endpoint
-        response = requests.post(url, params=params)
-
-        if response.status_code == 200:
-            print("Event added successfully")
-            thread.reply(
-                f"Added to SeismicNow (basic processing): {slack.format_event_line(event_info['mag'], event_info['lat'], event_info['lon'], event_info['depth'], event_info['quality'])}"
-            )
-            thread.set_status(slack.STATUS_BASIC, summary)
-
-        else:
-            print(f"Failed to add event. Status code: {response.status_code}")
-            print(f"Response: {response.text}")
-            thread.reply(
-                f"❌ Failed to add to SeismicNow ({format_response_error(response)}), SW team investigate"
-            )
-            thread.set_status(slack.STATUS_FAILED, summary)
+        if not seismic_now.add_event(event_id, event_info, thread):
             return False
         timer.lap("seismic_now_add")
 
@@ -516,80 +440,24 @@ def _run_event(
     timer.lap("merge_flatfiles")
 
     if add_seismic_now:
-        # Get updated values
         event_info = update_eq_source_table(event_dir)
-        summary = slack.format_event_summary(event_id, **event_info)
-        event_line = slack.format_event_line(
-            event_info["mag"],
-            event_info["lat"],
-            event_info["lon"],
-            event_info["depth"],
-            event_info["quality"],
+        if seismic_now.is_below_threshold(event_info):
+            seismic_now.remove_event(event_id, event_info, thread)
+            return False
+        if not seismic_now.update_event(event_id, event_info, thread):
+            return False
+        timer.lap("seismic_now_update")
+
+        # Event is finalised on SeismicNow, launch the multi-run 1-D CMT pipeline
+        # as a detached background process
+        launch_cmt_background(
+            event_id,
+            eq_source_ffp,
+            file_structure.get_cmt_dir(event_dir),
+            slack_thread=thread,
+            update_seismic_now=True,
         )
-        # Check if quality is best and magnitude is above threshold
-        if is_below_threshold(event_info):
-            print(
-                f"Event {event_id} has quality 'best' but magnitude {event_info['mag']:.2f} is below threshold, skipping"
-            )
-            # Send the delete request to SeismicNow
-            url = f"{SEISMIC_NOW_URL}earthquakes/delete"
-
-            payload = {"earthquake_id": event_id}
-
-            response = requests.delete(url, json=payload)
-
-            if response.status_code == 200:
-                print("Event removed successfully")
-                thread.reply(
-                    f"🗑️ Removed from SeismicNow after final processing: below the magnitude threshold "
-                    f"(M{event_info['mag']:.2f} < {SEISMIC_NOW_MIN_MAG} at 'best' quality)"
-                )
-                thread.set_status(slack.STATUS_REMOVED, summary)
-
-            else:
-                print(f"Failed to remove event. Status code: {response.status_code}")
-                print(f"Response: {response.text}")
-                thread.reply(
-                    f"❌ Failed to remove from SeismicNow for falling below the magnitude threshold "
-                    f"({format_response_error(response)}), SW team investigate"
-                )
-                thread.set_status(slack.STATUS_FAILED, summary)
-
-            return False
-
-        url = f"{SEISMIC_NOW_URL}earthquakes/update"
-
-        # Create the JSON body
-        payload = {"earthquake_id": event_id}
-
-        # Send the POST request with JSON body
-        response = requests.post(url, json=payload)
-
-        if response.status_code == 200:
-            print("Event added successfully")
-            thread.reply(f"Completed final processing: {event_line}")
-            thread.set_status(slack.STATUS_FINAL, summary)
-            timer.lap("seismic_now_update")
-
-            # Event is finalised and confirmed in SeismicNow - launch the
-            # multi-run 1-D CMT pipeline now, as a detached background process.
-            launch_cmt_background(
-                event_id,
-                eq_source_ffp,
-                event_dir / "cmt_1d",
-                slack_thread=thread,
-                update_seismic_now=True,
-            )
-            timer.lap("launch_cmt")
-
-        else:
-            print(f"Failed to add event. Status code: {response.status_code}")
-            print(f"Response: {response.text}")
-            thread.reply(
-                f"❌ Failed to update on SeismicNow ({format_response_error(response)}), SW team investigate"
-            )
-            thread.set_status(slack.STATUS_FAILED, summary)
-            return False
+        timer.lap("launch_cmt")
 
     return True
 
@@ -615,6 +483,9 @@ def poll_earthquake_data(
     """
     Poll earthquake data, process events, and run the NZGMDB pipeline for real-time data.
 
+    Polls every minute until stopped. A GeoNet error is retried on the next
+    poll, and an event that crashes is logged and not run again.
+
     Parameters
     ----------
     main_dir : Path
@@ -637,15 +508,11 @@ def poll_earthquake_data(
         The machine name to use for the number of processes (default is cfg.MachineName.LOCAL).
     profile : bool, optional
         Write a cProfile dump for each event's NZGMDB run (default is True).
-
-    Returns
-    -------
-    bool
-        True if polling and processing were successful, False otherwise.
     """
-    # Array to keep track of events that ran but resulted in no stations
-    # So that we don't re-run them
-    no_stations_events = []
+    # Events that were skipped (no stations, below the threshold) or crashed,
+    # so they are not run again
+    skipped_events = set()
+    min_mag = cfg.Config().get_value("real_time_min_mag")
 
     init_start_date = None
     while True:
@@ -660,48 +527,54 @@ def poll_earthquake_data(
         init_start_date = None
 
         try:
-            geonet_df = download_earthquake_data(start_date, end_date, mag_filter=3.5)
-        except ValueError:
-            # Server down temporarily edge case
-            print("Could not get the earthquake data, waiting for 1 minute")
+            geonet_df = download_earthquake_data(start_date, end_date, min_mag)
+        except (requests.RequestException, ValueError) as exc:
+            # GeoNet down temporarily, retry the same window next poll
+            logger.warning("Could not get the earthquake data, retrying: %s", exc)
             geonet_df = pd.DataFrame()
             init_start_date = start_date
 
         if not geonet_df.empty:
             # Run every event
-            for event_id in geonet_df["publicid"].values:
-                event_dir = main_dir / str(event_id)
-                # If the event exists skip
-                if event_dir.exists() or event_id in no_stations_events:
-                    print(f"Event {event_id} already exists")
+            for event_id in geonet_df["publicid"].astype(str).values:
+                event_dir = main_dir / event_id
+                if event_dir.exists() or event_id in skipped_events:
+                    logger.debug("Event %s already run", event_id)
                     continue
                 event_dir.mkdir()
 
-                result = run_event(
-                    str(event_id),
-                    event_dir,
-                    gm_classifier_dir,
-                    conda_sh,
-                    gmc_activate,
-                    gmc_predict_activate,
-                    ko_matrix_path,
-                    nzcvm_data_ffp,
-                    add_seismic_now,
-                    machine,
-                    profile,
-                )
-
-                if not result:
-                    # Check if the event directory exists before trying to remove it, in case the error happened before the directory was created
-                    if event_dir.exists():
-                        # remove the event directory
-                        shutil.rmtree(event_dir)
-                    # add the event to the no stations events
-                    no_stations_events.append(event_id)
+                try:
+                    result = run_event(
+                        event_id,
+                        event_dir,
+                        gm_classifier_dir,
+                        conda_sh,
+                        gmc_activate,
+                        gmc_predict_activate,
+                        ko_matrix_path,
+                        nzcvm_data_ffp,
+                        add_seismic_now,
+                        machine,
+                        profile,
+                    )
+                except Exception:  # noqa: BLE001
+                    # Already reported in the event's Slack thread, keep polling
+                    logger.exception("Event %s crashed", event_id)
+                    skipped_events.add(event_id)
+                else:
+                    if not result:
+                        # The event directory may already be removed
+                        if event_dir.exists():
+                            shutil.rmtree(event_dir)
+                        skipped_events.add(event_id)
                 init_start_date = end_date
 
-        time.sleep(60)
+        time.sleep(POLL_INTERVAL_S)
 
 
 if __name__ == "__main__":
+    logging.basicConfig(
+        level=logging.INFO,
+        format="%(asctime)s %(levelname)s %(name)s: %(message)s",
+    )
     app()

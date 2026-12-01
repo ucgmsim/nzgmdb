@@ -3,6 +3,7 @@ Launch the multi-run 1-D CMT pipeline as a detached background subprocess, and
 notify Slack when it finishes.
 """
 
+import logging
 import os
 import subprocess
 import sys
@@ -11,8 +12,9 @@ from pathlib import Path
 
 import pandas as pd
 
-from nzgmdb.management import slack
-from nzgmdb.management.timing import TIMINGS_FILENAME, format_duration
+from nzgmdb.management import file_structure, slack
+
+logger = logging.getLogger(__name__)
 
 CMT_MODULE = "nzgmdb.scripts.run_auto_cmt"
 CMT_COMMAND = "run-cmt-pipeline"
@@ -20,16 +22,8 @@ LOG_TAIL_LINES = 20
 # Most traceback frame lines kept in the Slack failure message
 TRACEBACK_FRAME_LINES = 6
 
-# Written by nzgmdb.scripts.run_auto_cmt into its output_dir. Kept as plain
-# strings so importing this module doesn't import BayesISOLA.
-CMT_SOLUTION_FILENAME = "cmt_solution.csv"
-CMT_SELECTION_FILENAME = "cmt_selection.csv"
-
-# Number of slowest BayesISOLA stages to report in Slack
-TIMING_TOP_STAGES = 3
-
-# Printed by nzgmdb.scripts.run_auto_cmt when the pipeline fails, followed by
-# the last finished step
+# Printed by management.cmt_pipeline when the pipeline fails, followed by the
+# last finished step. Kept here so importing this module doesn't import BayesISOLA
 CMT_FAILED_STEP_MARKER = "[run_auto_cmt] FAILED after step: "
 
 
@@ -106,37 +100,66 @@ def _extract_error(log_path: Path) -> tuple[str | None, str | None]:
     return failed_after, traceback_text
 
 
-def _read_run_statuses(output_dir: Path) -> str:
+def _read_csv(ffp: Path) -> pd.DataFrame | None:
     """
-    List each CMT run's status from cmt_selection.csv.
+    Read a CMT result table, logging rather than raising on failure.
 
     Parameters
     ----------
+    ffp : Path
+        CSV file to read.
+
+    Returns
+    -------
+    pd.DataFrame or None
+        The table, None if it is missing or can't be parsed.
+    """
+    try:
+        return pd.read_csv(ffp)
+    except (OSError, ValueError) as exc:
+        logger.warning("Could not read %s: %s", ffp, exc)
+        return None
+
+
+def _completed_message(event_id: str, output_dir: Path) -> str:
+    """
+    Build the Slack reply for a completed CMT pipeline.
+
+    Parameters
+    ----------
+    event_id : str
+        GeoNet event/public ID.
     output_dir : Path
         Directory the CMT pipeline wrote its results to.
 
     Returns
     -------
     str
-        One line per run, or an empty string if cmt_selection.csv is missing.
+        Reply with the selected solution and timings, each left out if its
+        files can't be read.
     """
-    try:
-        selection_df = pd.read_csv(output_dir / CMT_SELECTION_FILENAME)
-    except (OSError, ValueError):
-        return ""
-    return "\n".join(
-        f"• {row.run}: ✅ VR {row.variance_reduction:.2f}"
-        if row.status == "ok"
-        else f"• {row.run}: ❌ `{row.message}` (log: {row.folder}/cmt_run.log)"
-        for row in selection_df.itertuples()
-    )
+    selection_df = _read_csv(output_dir / file_structure.CMTFileNames.CMT_SELECTION)
+    solution_df = _read_csv(output_dir / file_structure.CMTFileNames.CMT_SOLUTION)
+    timings_df = _read_csv(output_dir / file_structure.CMTFileNames.TIMINGS)
+    result = timing = ""
+    if selection_df is not None and solution_df is not None:
+        try:
+            result = slack.format_cmt_result(selection_df, solution_df.iloc[0])
+        except (KeyError, IndexError, ValueError) as exc:
+            logger.warning("Could not summarise the CMT results: %s", exc)
+    if timings_df is not None:
+        try:
+            timing = slack.format_cmt_timing(timings_df)
+        except (KeyError, IndexError, ValueError) as exc:
+            logger.warning("Could not summarise the CMT timings: %s", exc)
+    return slack.format_cmt_completed(event_id, output_dir, result, timing)
 
 
-def _format_failure_message(
+def _failure_message(
     event_id: str, returncode: int, output_dir: Path, log_path: Path
 ) -> str:
     """
-    Build the Slack message for a failed CMT pipeline.
+    Build the Slack reply for a failed CMT pipeline.
 
     Parameters
     ----------
@@ -152,134 +175,23 @@ def _format_failure_message(
     Returns
     -------
     str
-        Failed step, each run's status and the error, falling back to the
-        log tail if no traceback is found.
+        Reply with the failed step, each run's status and the error, falling
+        back to the log tail if no traceback is found.
     """
     failed_after, traceback_text = _extract_error(log_path)
-    message = (
-        f"❌ CMT inversion FAILED for Event ID: {event_id}, exit code {returncode}"
+    selection_df = _read_csv(output_dir / file_structure.CMTFileNames.CMT_SELECTION)
+    run_statuses = (
+        slack.format_cmt_run_statuses(selection_df) if selection_df is not None else ""
     )
-    if failed_after:
-        message += f", after step `{failed_after}`"
-    run_statuses = _read_run_statuses(output_dir)
-    if run_statuses:
-        message += f"\nRuns:\n{run_statuses}"
-    if traceback_text:
-        message += f"\nError:\n```{traceback_text}```"
-    else:
-        message += f"\nLast {LOG_TAIL_LINES} log lines:\n```{_tail(log_path)}```"
-    return f"{message}\nLog: {log_path}"
-
-
-def _read_cmt_result_summary(output_dir: Path) -> str:
-    """
-    Build a short summary of a completed CMT pipeline for Slack.
-
-    Reads the selected run and each run's variance reduction from
-    cmt_selection.csv, and the moment magnitude, latitude, longitude and
-    centroid depth from the selected cmt_solution.csv.
-
-    Parameters
-    ----------
-    output_dir : Path
-        Directory the CMT pipeline wrote its results to.
-
-    Returns
-    -------
-    str
-        Summary text, or an empty string if the files are missing or can't
-        be parsed.
-    """
-    try:
-        selection_df = pd.read_csv(output_dir / CMT_SELECTION_FILENAME)
-        solution = pd.read_csv(output_dir / CMT_SOLUTION_FILENAME).iloc[0]
-        selected = selection_df[selection_df["selected"]].iloc[0]
-    except (OSError, KeyError, IndexError, ValueError) as exc:
-        print(
-            f"[management.background] could not read CMT results in {output_dir}: {exc}"
-        )
-        return ""
-
-    others = ", ".join(
-        f"{row.run} {row.variance_reduction:.2f}"
-        if row.status == "ok"
-        else f"{row.run} failed: `{row.message}`"
-        for row in selection_df[~selection_df["selected"]].itertuples()
-    )
-    dropped = selection_df["dropped_stations"].dropna().astype(str)
-    dropped = ", ".join(s for s in dropped if s) or "none"
-    return (
-        f"selected: {selected['run']} (VR {selected['variance_reduction']:.2f}; "
-        f"{others}; dropped: {dropped}). "
-        f"Mag: {solution['Mw']:.2f}; Depth: {solution['CD']:.2f} km; "
-        f"Lat: {solution['Latitude']:.4f}; Lon: {solution['Longitude']:.4f}"
-    )
-
-
-def _read_cmt_timing_summary(output_dir: Path) -> str:
-    """
-    Build a short timing summary of a CMT pipeline for Slack.
-
-    Parameters
-    ----------
-    output_dir : Path
-        Directory the CMT pipeline wrote its results to.
-
-    Returns
-    -------
-    str
-        Time until all solutions and in total, each run's time to its
-        solution and the slowest stages across all runs (share of the summed
-        run time, figures included), or an empty string if timings.csv is
-        missing or can't be parsed.
-    """
-    try:
-        timings_df = pd.read_csv(output_dir / TIMINGS_FILENAME)
-    except (OSError, ValueError) as exc:
-        print(
-            f"[management.background] could not read CMT timings in {output_dir}: {exc}"
-        )
-        return ""
-
-    is_total = timings_df["stage"] == "total"
-    pipeline_df = timings_df[timings_df["run"] == "pipeline"]
-    pipeline_total = pipeline_df.loc[pipeline_df["stage"] == "total", "seconds"]
-    run_totals = timings_df[is_total & (timings_df["run"] != "pipeline")]
-
-    # Runs are sequential, each pipeline "run_<name>" step is its time to solution
-    run_steps = pipeline_df[pipeline_df["stage"].str.startswith("run_")]
-    runs = ", ".join(
-        f"{row.stage.removeprefix('run_')} {format_duration(row.seconds)}"
-        for row in run_steps.itertuples()
-    )
-    # All solutions exist once the best run is selected
-    steps = pipeline_df["stage"].tolist()
-    solutions = (
-        format_duration(
-            pipeline_df["seconds"].iloc[: steps.index("selection") + 1].sum()
-        )
-        if "selection" in steps
-        else "?"
-    )
-
-    # Slowest stages summed over the runs
-    stages_df = timings_df[
-        (timings_df["run"] != "pipeline")
-        & ~timings_df["stage"].isin(["total", "cleanup"])
-    ]
-    stage_seconds = (
-        stages_df.groupby("stage")["seconds"].sum().nlargest(TIMING_TOP_STAGES)
-    )
-    run_seconds = max(run_totals["seconds"].sum(), 1e-9)
-    stages = ", ".join(
-        f"{stage} {100 * seconds / run_seconds:.0f}%"
-        for stage, seconds in stage_seconds.items()
-    )
-
-    total = format_duration(pipeline_total.iloc[0]) if len(pipeline_total) else "?"
-    return (
-        f"Timing: all solutions {solutions}, total with figures {total} "
-        f"(to solution: {runs}); slowest stages: {stages}"
+    return slack.format_cmt_failure(
+        event_id,
+        returncode,
+        log_path,
+        failed_after,
+        run_statuses,
+        traceback_text,
+        _tail(log_path),
+        LOG_TAIL_LINES,
     )
 
 
@@ -317,16 +229,10 @@ def _watch_and_notify(
         return
 
     if returncode == 0:
-        slack_thread.reply(
-            f"✅ CMT inversion completed for Event ID: {event_id} "
-            f"({_read_cmt_result_summary(output_dir)}). Results: {output_dir}\n"
-            f"{_read_cmt_timing_summary(output_dir)}"
-        )
+        slack_thread.reply(_completed_message(event_id, output_dir))
         slack_thread.set_status(slack.STATUS_CMT_DONE)
     else:
-        slack_thread.reply(
-            _format_failure_message(event_id, returncode, output_dir, log_path)
-        )
+        slack_thread.reply(_failure_message(event_id, returncode, output_dir, log_path))
         slack_thread.set_status(slack.STATUS_CMT_FAILED)
 
 
@@ -345,7 +251,7 @@ def launch_cmt_background(
     """
     Launch the multi-run 1-D CMT pipeline for one event as a detached background process.
 
-    The pipeline runs from ``nzgmdb.scripts.run_auto_cmt`` (all-stations,
+    The pipeline runs from ``nzgmdb.scripts.run_auto_cmt`` (``management.cmt_pipeline``) (all-stations,
     azimuth-control and outlier-dropped deviatoric runs, then selection of
     the best solution), so this function only launches and reports on it.
     The subprocess is started in its own session (``start_new_session=True``),
@@ -431,7 +337,7 @@ def launch_cmt_background(
             slack_thread.summary,
         ]
 
-    log_path = output_dir / "cmt_1d_run.log"
+    log_path = output_dir / file_structure.CMTFileNames.PIPELINE_LOG
     # The subprocess keeps its own handle to the log once started
     with open(log_path, "a") as log_file:
         process = subprocess.Popen(
@@ -444,15 +350,15 @@ def launch_cmt_background(
             env={**os.environ, "MPLBACKEND": "Agg"},
         )
 
-    print(
-        f"[management.background] launched CMT pipeline for {event_id} "
-        f"(pid={process.pid}), logging to {log_path}"
+    logger.info(
+        "Launched the CMT pipeline for %s (pid %s), logging to %s",
+        event_id,
+        process.pid,
+        log_path,
     )
 
     if slack_thread is not None:
-        slack_thread.reply(
-            f"{slack.CMT_EMOJI} CMT pipeline launched (pid {process.pid}), log: {log_path}"
-        )
+        slack_thread.reply(slack.format_cmt_launched(process.pid, log_path))
         slack_thread.set_status(slack.STATUS_CMT_RUNNING)
 
     watcher = threading.Thread(
