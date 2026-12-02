@@ -43,7 +43,7 @@ git clone https://github.com/ucgmsim/gm_classifier.git
 
 Then follow the instructions in the gm_classifier repository to create two Conda environments:
 
-- **gmc_features**: For feature extraction and PhaseNet P-wave picking
+- **gmc_features**: For feature extraction (PhaseNet P-wave picking now runs inside the NZGMDB environment)
 
 - **gmc_predict**: For feature classification
 

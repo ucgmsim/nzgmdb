@@ -2,6 +2,8 @@
 
 This step in the NZGMDB pipeline generates P and S wave arrival times for seismic records using PhaseNet, a deep learning model for automated seismic phase picking. PhaseNet processes three-component waveform data to identify P and S wave arrivals with associated confidence probabilities.
 
+PhaseNet runs inside the NZGMDB environment with a NumPy port of the original model (Zhu & Beroza 2019, weights `190703-214543`), so no separate conda environment, TensorFlow or PyTorch is needed. The port gives the same picks and probability series as the GMC PhaseNet fork previously run in the `gmc_features` environment.
+
 ---
 
 ## 🚀 Entry Point
@@ -9,20 +11,17 @@ This step in the NZGMDB pipeline generates P and S wave arrival times for seismi
 To generate the phase arrival table, run the following Python script:
 
 ```bash
-python -m nzgmdb.scripts.run_nzgmdb make-phase-arrival-table <main_dir> <run_phasenet_script_ffp> <conda_sh> <env_activate_command> --n-procs <n_procs> --n-batches <n_batches> --bypass-records-ffp <bypass_records_ffp>
+python -m nzgmdb.scripts.run_nzgmdb make-phase-arrival-table <main_dir> --n-procs <n_procs> --n-batches <n_batches> --bypass-records-ffp <bypass_records_ffp>
 ```
 
 - **<main_dir>** is the top-level output directory where NZGMDB stores its results
-- **<run_phasenet_script_ffp>** is the path to the `run_phasenet.py` script (located in `NZGMDB/phase_arrival/`)
-- **<conda_sh>** is the path to your conda.sh script for environment activation
-- **<env_activate_command>** is the command to activate the PhaseNet installed environment (the `gmc_features` env, Python 3.9)
 - **--n-procs** (optional) is the number of processes to use (default: 1)
-- **--n-batches** (optional) is the number of batches to split the records into, each run as one PhaseNet call and checkpointed (default: n_procs)
+- **--n-batches** (optional) is the number of batches to split the records into, each processed by one worker and checkpointed (default: n_procs)
 - **--bypass-records-ffp** (optional) is the path to a file containing custom P-wave index values for specific records
 
 Example:
 ```bash
-python -m nzgmdb.scripts.run_nzgmdb make-phase-arrival-table nzgmdb_output/ nzgmdb/phase_arrival/run_phasenet.py ~/.conda/conda.sh "conda activate gmc_features" --n-procs 6
+python -m nzgmdb.scripts.run_nzgmdb make-phase-arrival-table nzgmdb_output/ --n-procs 6
 ```
 
 This will create the files:
@@ -49,7 +48,9 @@ PhaseNet is a convolutional neural network that processes three-component seismi
 
 - **Input Requirements**: Three-component waveform data (vertical, north-south, east-west)
 - **Sampling Rate**: PhaseNet requires 100 Hz sampling rate - automatic resampling is performed if needed
+- **Normalisation**: Each component is demeaned and divided by its standard deviation over the whole record
 - **Processing**: The model outputs probability time series for P and S wave arrivals
+- **Model**: `nzgmdb/phase_arrival/phasenet_numpy.py` with weights in `phasenet2018.npz` (1 MB). Batch norm is folded into the convolutions and TensorFlow 'same' padding is reproduced, so results match the original TensorFlow model
 - **Peak Detection**: P and S wave arrival times are determined by finding the maximum probability values
 
 ### 🔹 Probability Series Storage
@@ -119,7 +120,6 @@ The optional `bypass_records_ffp` parameter allows you to specify custom P-wave 
 ## 📋 Prerequisites
 
 - **MSEED files**: Waveform data must be downloaded and available in the directory structure
-- **PhaseNet environment**: Conda environment with PhaseNet package installed and configured
 - **Three-component data**: Records must contain vertical, north-south, and east-west components
 - **Earthquake source table**: Required for merging event datetime information (After Tectonic Domain Step)
 
