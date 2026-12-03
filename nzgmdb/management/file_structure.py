@@ -84,6 +84,21 @@ class SkippedRecordFilenames(StrEnum):
     QUALITY_SKIPPED_RECORDS = "quality_skipped_records.csv"
 
 
+class CMTFileNames(StrEnum):
+    """
+    Filenames written by the automated CMT pipeline in an event's CMT folder and its run folders.
+    """
+
+    EVENT_CSV = "event.csv"
+    STATION_VR = "station_vr.csv"
+    CMT_SELECTION = "cmt_selection.csv"
+    CMT_SOLUTION = "cmt_solution.csv"
+    TIMINGS = "timings.csv"
+    RUN_LOG = "cmt_run.log"
+    PIPELINE_LOG = "cmt_1d_run.log"
+    GF_STORE = "gf_store"
+
+
 def get_mseed_dir(main_dir: Path, year: int, event_id: str) -> Path:
     """
     Get the directory to save the mseed files.
@@ -236,6 +251,23 @@ def get_config_dir() -> Path:
         The directory containing the config files.
     """
     return Path(__file__).parent.parent / "config"
+
+
+def get_cmt_dir(event_dir: Path) -> Path:
+    """
+    Get the automated CMT output directory of a real-time event.
+
+    Parameters
+    ----------
+    event_dir : Path
+        The event directory.
+
+    Returns
+    -------
+    Path
+        The CMT output directory.
+    """
+    return event_dir / "cmt_1d"
 
 
 def get_snr_fas_dir(main_dir: Path) -> Path:

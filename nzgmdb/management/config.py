@@ -2,6 +2,7 @@
 Module to manage the configuration file for constants and configuration settings for an NZGMDB run.
 """
 
+import os
 from enum import StrEnum
 
 import yaml
@@ -133,6 +134,23 @@ class Config:
         if key in self._config_data:
             return self._config_data[key]
         raise KeyError(f"Error: Key '{key}' not found in {self.config_path}")
+
+    def get_url(self, key: str) -> str:
+        """
+        Retrieve a URL from the configuration, overridden by an env var of the key in upper case.
+
+        Parameters
+        ----------
+        key : str
+            The URL key in the configuration, e.g. "seismic_now_api_url"
+            (env var SEISMIC_NOW_API_URL).
+
+        Returns
+        -------
+        str
+            The URL without a trailing slash.
+        """
+        return (os.environ.get(key.upper()) or self.get_value(key)).rstrip("/")
 
     def get_n_procs(self, machine_name: MachineName, step: WorkflowStep):
         """

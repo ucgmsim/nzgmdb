@@ -6,6 +6,17 @@ quality_min_mag: 3.5
 # Geonet Variables
 geonet_url: https://quakesearch.geonet.org.nz
 real_time_url: https://service-nrt.geonet.org.nz
+# Real-time runs (each *_url can be overridden by an env var of the key in upper case)
+geonet_quake_api_url: https://api.geonet.org.nz/quake
+geonet_event_url: https://www.geonet.org.nz/earthquake
+seismic_now_api_url: https://quakecoresoft.canterbury.ac.nz/seismicnow/api
+seismic_now_map_url: https://quakecoresoft.canterbury.ac.nz/seismic_now/map
+# Events at or above this magnitude are run by real_time_eq_runs poll-earthquake-data
+real_time_min_mag: 3.5
+# Events at 'best' quality below this magnitude are not kept on SeismicNow
+seismic_now_min_mag: 3.5
+# Seconds a real-time waveform request's end time must be in the past
+real_time_min_delay_s: 30
 bbox:
   - 165.5205
   - -49.1817
@@ -134,6 +145,7 @@ median_multiplier: 100
 ims:
   - PGA
   - PGV
+  - MMI
   - PGD
   - CAV
   - CAV5
