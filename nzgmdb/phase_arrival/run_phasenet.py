@@ -2,9 +2,6 @@
 Script to run PhaseNet on mseed files, predict p and s waves as well as save the probability series to an HDF5 file.
 """
 
-# Runs in the PhaseNet environment (Python 3.9), so keep X | None hints unevaluated
-from __future__ import annotations
-
 import argparse
 from pathlib import Path
 
@@ -16,6 +13,11 @@ from obspy import Stream, Trace, UTCDateTime, read_inventory
 from obspy.clients.fdsn import Client as FDSN_Client
 from obspy.clients.fdsn.header import FDSNNoDataException
 from obspy.core.inventory.response import Response
+
+from nzgmdb.phase_arrival import phasenet_numpy
+
+# Loaded on first use, once per process
+_PHASENET_MODEL: phasenet_numpy.PhaseNet2018 | None = None
 
 
 def check_sensitivity(
@@ -62,6 +64,29 @@ def check_sensitivity(
     return pct_diff <= threshold, pct_diff
 
 
+def predict_probs(input_data: np.ndarray) -> np.ndarray:
+    """
+    Noise, P and S probabilities from PhaseNet for a single 100 Hz record
+
+    Runs one full-record pass with the same normalisation as the GMC PhaseNet fork,
+    so the output matches the fork.
+
+    Parameters
+    ----------
+    input_data : np.ndarray
+        The input data at 100 Hz. Shape (1, n_samples, 3)
+
+    Returns
+    -------
+    np.ndarray
+        Probabilities for noise, P and S. Shape (1, n_samples, 3)
+    """
+    global _PHASENET_MODEL
+    if _PHASENET_MODEL is None:
+        _PHASENET_MODEL = phasenet_numpy.PhaseNet2018()
+    return _PHASENET_MODEL.predict(phasenet_numpy.normalise(input_data[0]))[np.newaxis]
+
+
 def run_phase_net(
     input_data: np.ndarray,
     dt: float,
@@ -89,8 +114,6 @@ def run_phase_net(
     int: s_wave_ix
         The s-wave index
     """
-    import phase_net as ph  # noqa: DEP001
-
     # Only supports a single record
     assert input_data.shape[0] == 1
 
@@ -107,7 +130,7 @@ def run_phase_net(
 
         assert not np.any(np.isnan(input_resampled))
 
-        probs = ph.predict(input_resampled)
+        probs = predict_probs(input_resampled)
         p_wave_ix, s_wave_ix = np.argmax(probs[0, :, 1]), np.argmax(probs[0, :, 2])
 
         # Get the probability of the p and s wave
@@ -117,7 +140,7 @@ def run_phase_net(
         p_wave_ix = int(np.round((dt_new / dt) * p_wave_ix))
         s_wave_ix = int(np.round((dt_new / dt) * s_wave_ix))
     else:
-        probs = ph.predict(input_data)
+        probs = predict_probs(input_data)
         p_wave_ix, s_wave_ix = np.argmax(probs[0, :, 1]), np.argmax(probs[0, :, 2])
         p_prob, s_prob = probs[0, p_wave_ix, 1], probs[0, s_wave_ix, 2]
 

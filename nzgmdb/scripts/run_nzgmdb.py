@@ -199,21 +199,6 @@ def make_phase_arrival_table(
             file_okay=False,
         ),
     ],
-    run_phasenet_script_ffp: Annotated[
-        Path,
-        typer.Argument(
-            exists=True,
-            dir_okay=False,
-        ),
-    ],
-    conda_sh: Annotated[
-        Path,
-        typer.Argument(),
-    ],
-    env_activate_command: Annotated[
-        str,
-        typer.Argument(),
-    ],
     n_procs: Annotated[int, typer.Option()] = 1,
     n_batches: Annotated[
         int,
@@ -237,12 +222,6 @@ def make_phase_arrival_table(
     main_dir : Path
         The main directory of the NZGMDB results (Highest level directory).
         Glob is used to find all mseed files recursively.
-    run_phasenet_script_ffp : Path
-        The script full file path to run PhaseNet (located in NZGMDB/phase_arrival).
-    conda_sh : Path
-        Path to activate your mamba conda.sh script.
-    env_activate_command : str
-        The command to activate the environment for running PhaseNet.
     n_procs : int, optional
         Number of processes to use (default is 1).
     n_batches : int, optional
@@ -255,9 +234,6 @@ def make_phase_arrival_table(
     """
     gen_phase_arrival_table.generate_phase_arrival_table(
         main_dir,
-        run_phasenet_script_ffp,
-        conda_sh,
-        env_activate_command,
         n_procs,
         n_batches,
         bypass_records_ffp,
@@ -1037,9 +1013,6 @@ def run_full_nzgmdb(
         ).exists()
     ):
         print("Generating phase arrival table")
-        run_phasenet_script_ffp = (
-            Path(__file__).parent.parent / "phase_arrival/run_phasenet.py"
-        )
         phase_n_procs = (
             n_procs
             if machine is None
@@ -1047,9 +1020,6 @@ def run_full_nzgmdb(
         )
         gen_phase_arrival_table.generate_phase_arrival_table(
             main_dir,
-            run_phasenet_script_ffp,
-            conda_sh,
-            gmc_activate,
             phase_n_procs,
             phase_arrival_n_batches,
             bypass_records_ffp,

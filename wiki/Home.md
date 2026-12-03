@@ -228,7 +228,7 @@ gmc/
 ```
 
 - **`phase_arrival/`**  
-  Contains P and S-wave arrival picks derived using PhaseNet. The data is organised into batch folders (e.g., batch_0, batch_1, etc.) based on the number of processes used during execution. Each batch includes input record tracking, pick results, probability series data, and logs.
+  Contains P and S-wave arrival picks derived using PhaseNet. The data is organised into batch folders (e.g., batch_0, batch_1, etc.) based on the number of processes used during execution. Each batch includes input record tracking, pick results and probability series data.
 
 ```
 phase_arrival/
@@ -236,14 +236,12 @@ phase_arrival/
 │   ├── batch_0.txt                  # List of record IDs processed in this batch
 │   ├── phase_arrival_table.csv      # Final P and S-wave picks with metadata
 │   ├── prob_series.h5               # HDF5 file with full probability series from PhaseNet
-│   ├── run_phasenet.log             # Log file from PhaseNet run
 │   └── skipped_records.csv          # Records skipped and reasons why
 │
 ├── batch_1/
 │   ├── batch_1.txt
 │   ├── phase_arrival_table.csv
 │   ├── prob_series.h5
-│   ├── run_phasenet.log
 │   └── skipped_records.csv
 │
 ├── ...

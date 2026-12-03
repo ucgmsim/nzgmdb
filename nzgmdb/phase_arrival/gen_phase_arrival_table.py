@@ -12,14 +12,12 @@ import numpy as np
 import pandas as pd
 
 from nzgmdb.management import config as cfg
-from nzgmdb.management import file_structure, shell_commands
+from nzgmdb.management import file_structure
+from nzgmdb.phase_arrival import run_phasenet
 
 
 def process_batch(
     batches: tuple[list[Path], Path],
-    run_phasenet_script_ffp: Path,
-    conda_sh: Path,
-    env_activate_command: str,
     bypass_records_ffp: Path | None = None,
     xml_dir: Path | None = None,
     geonet_networks: list[str] | None = None,
@@ -31,12 +29,6 @@ def process_batch(
     ----------
     batches : tuple[list[Path], Path]
         Holds the list of mseed files to process and the output directory.
-    run_phasenet_script_ffp : Path
-        The script full file path to run PhaseNet (In NZGMDB/phase_arrival).
-    conda_sh : Path
-        The path to the conda.sh script. (Used to activate the conda PhaseNet environment)
-    env_activate_command : str
-        The command to activate the environment for running PhaseNet.
     bypass_records_ffp : Path, optional
         The full file path to the bypass records file, which includes a custom p_wave_datetime and/or s_wave_datetime
     xml_dir : Path, optional
@@ -59,32 +51,20 @@ def process_batch(
         for mseed_file in mseed_batch:
             f.write(f"{mseed_file}\n")
 
-    log_file_path_phasenet = output_dir / "run_phasenet.log"
-
-    # Activate phaseNet environment and run over mseeds for the subfolder
-    phasenet_command = f"python {run_phasenet_script_ffp} {batch_txt} {output_dir}"
-    if bypass_records_ffp is not None:
-        phasenet_command += f" --bypass_ffp {bypass_records_ffp}"
-    if xml_dir is not None:
-        phasenet_command += f" --xml_dir {xml_dir}"
-    if geonet_networks:
-        phasenet_command += f" --geonet_networks {','.join(geonet_networks)}"
-    shell_commands.run_command(
-        phasenet_command, conda_sh, env_activate_command, log_file_path_phasenet
+    # Run PhaseNet in-process over the mseeds for the subfolder
+    run_phasenet.run_phasenet(
+        batch_txt, output_dir, bypass_records_ffp, xml_dir, geonet_networks
     )
 
     # Check that the output phase_arrival_table exists
     if not (output_dir / file_structure.FlatfileNames.PHASE_ARRIVAL_TABLE).exists():
         raise FileNotFoundError(
-            f"Failed to run_phasenet for Batch {batch_num}. Please check logs in this folder or try a re-run"
+            f"Failed to run_phasenet for Batch {batch_num}. Please try a re-run"
         )
 
 
 def generate_phase_arrival_table(
     main_dir: Path,
-    run_phasenet_script_ffp: Path,
-    conda_sh: Path,
-    env_activate_command: str,
     n_procs: int,
     n_batches: int | None = None,
     bypass_records_ffp: Path | None = None,
@@ -98,12 +78,6 @@ def generate_phase_arrival_table(
     main_dir : Path
         The main directory of the NZGMDB results (Highest level directory)
         (glob is used to find all mseed files recursively)
-    run_phasenet_script_ffp : Path
-        The script full file path to run PhaseNet (In NZGMDB/phase_arrival).
-    conda_sh : Path
-        The path to the conda.sh script. (Used to activate the conda PhaseNet environment)
-    env_activate_command : str
-        The command to activate the environment for running PhaseNet.
     n_procs : int
         The number of processes to use
     n_batches : int, optional
@@ -155,9 +129,6 @@ def generate_phase_arrival_table(
             p.map(
                 functools.partial(
                     process_batch,
-                    run_phasenet_script_ffp=run_phasenet_script_ffp,
-                    conda_sh=conda_sh,
-                    env_activate_command=env_activate_command,
                     bypass_records_ffp=bypass_records_ffp,
                     xml_dir=xml_dir,
                     geonet_networks=geonet_networks,

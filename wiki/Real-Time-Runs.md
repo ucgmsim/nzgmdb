@@ -38,7 +38,7 @@ python -m nzgmdb.scripts.real_time_eq_runs run-event 2026p886116 /data/real_time
 
 **Arguments**
 - **`<main_dir>`** / **`<event_dir>`** - Folder for all events (poll) or for this event (run-event)
-- **`<gm_classifier_dir>`**, **`<conda_sh>`**, **`<gmc_activate>`**, **`<gmc_predict_activate>`**, **`<ko_matrix_path>`** - As for [Phase Arrival](Phase-Arrival.md) and [GMC](GMC.md). `<gmc_activate>` is used for PhaseNet and GMC feature extraction
+- **`<gm_classifier_dir>`**, **`<conda_sh>`**, **`<gmc_activate>`**, **`<gmc_predict_activate>`**, **`<ko_matrix_path>`** - As for [Phase Arrival](Phase-Arrival.md) and [GMC](GMC.md). `<gmc_activate>` is used for GMC feature extraction (PhaseNet runs inside the NZGMDB environment)
 - **`<nzcvm_data_ffp>`** - The `nzcvm_data` folder, as for [Fetching Site Table](Fetching-site-table.md)
 
 **Options**
