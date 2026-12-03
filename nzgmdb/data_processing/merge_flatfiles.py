@@ -4,394 +4,91 @@ This module contains the functions to merge different flatfiles together to crea
 
 from pathlib import Path
 
+import numpy as np
 import pandas as pd
-from obspy.clients.fdsn import Client as FDSN_Client
 
+from IM import im_calculation
 from nzgmdb.management import config as cfg
 from nzgmdb.management import file_structure
 
 
-def merge_im_data(
-    im_dir: Path,
-    output_dir: Path,
-    gmc_ffp: Path | None = None,
-    fmax_ffp: Path | None = None,
+def add_ground_level(
+    station_df: pd.DataFrame,
+    gm_im_df_flat: pd.DataFrame,
 ):
     """
-    Merge the IM data into a single flatfile. Also merges in the GMC and fmax data and
-    filters out records that are below the Ds595 lower bound
-    and then saves the skipped records to a separate file.
+    Add in the is ground level location elevation information to the gm_im_df_flat dataframe
 
     Parameters
     ----------
-    im_dir : Path
-        The directory where the IM files are stored
-    output_dir : Path
-        The directory to save the final IM flatfile and the skipped records
-    gmc_ffp : Path, optional
-        The file path to the GMC results
-    fmax_ffp : Path, optional
-        The file path to the fmax results
+    station_df : pd.DataFrame
+        The station dataframe containing the station information such as loc_elev
+    gm_im_df_flat : pd.DataFrame
+        The ground motion IM dataframe to add the ground level information to
+
+    Returns
+    -------
+    pd.DataFrame
+        The ground motion IM dataframe with the ground level information added
     """
-    # Load the GMC file
-    if gmc_ffp is None:
-        new_df = pd.DataFrame(
-            columns=[
-                "record",
-                "score_mean_X",
-                "fmin_mean_X",
-                "multi_mean_X",
-                "score_mean_Y",
-                "fmin_mean_Y",
-                "multi_mean_Y",
-                "score_mean_Z",
-                "fmin_mean_Z",
-                "multi_mean_Z",
-            ]
-        )
-    else:
-        gmc_results = pd.read_csv(gmc_ffp)
-
-        # Define the columns to be grouped
-        columns = ["score_mean", "fmin_mean", "multi_mean"]
-
-        # Group by 'record' and 'component', then aggregate the columns
-        new_df = gmc_results.groupby(["record", "component"])[columns].mean().unstack()
-
-        # Join the column names to score_mean_X etc.
-        new_df.columns = ["_".join(col) for col in new_df.columns]
-
-        new_df = new_df.reset_index()
-
-    fmax_results = (
-        pd.DataFrame(columns=["record_id", "fmax_000", "fmax_090", "fmax_ver"])
-        if fmax_ffp is None or not fmax_ffp.stat().st_size
-        else pd.read_csv(fmax_ffp)
-    )
-
-    # Find all the IM files
-    im_files = im_dir.rglob("*IM.csv")
-
-    # Concat all the IM files
-    im_all = pd.concat([pd.read_csv(file) for file in im_files])
-
-    # Merge the gm_all and new_df on record
-    gm_final = pd.merge(
-        im_all,
-        new_df,
-        left_on="record_id",
-        right_on="record",
-        how="left",
-    )
-
-    # Add the chan, loc and rename event_id and station across the entire series
-    gm_final[["evid", "sta", "chan", "loc"]] = gm_final["record_id"].str.split(
-        "_", expand=True
-    )
-
-    # remove the record column
-    gm_final = gm_final.drop(columns=["record"])
-
-    # Merge in fmax
-    gm_final = pd.merge(
-        gm_final,
-        fmax_results,
-        left_on="record_id",
-        right_on="record_id",
-        how="left",
-    )
-    # Rename fmax columns
-    gm_final = gm_final.rename(
-        columns={
-            "fmax_000": "fmax_mean_X",
-            "fmax_090": "fmax_mean_Y",
-            "fmax_ver": "fmax_mean_Z",
-        }
-    )
-
-    # Sort columns nicely
-    psa_columns = gm_final.columns[gm_final.columns.str.contains("pSA")].tolist()
-    fas_columns = gm_final.columns[gm_final.columns.str.contains("FAS")].tolist()
-    gm_final = gm_final[
-        [
-            "record_id",
-            "evid",
-            "sta",
-            "loc",
-            "chan",
-            "component",
-            "PGA",
-            "PGV",
-            "CAV",
-            "CAV5",
-            "AI",
-            "Ds575",
-            "Ds595",
-            "score_mean_X",
-            "fmin_mean_X",
-            "fmax_mean_X",
-            "multi_mean_X",
-            "score_mean_Y",
-            "fmin_mean_Y",
-            "fmax_mean_Y",
-            "multi_mean_Y",
-            "score_mean_Z",
-            "fmin_mean_Z",
-            "fmax_mean_Z",
-            "multi_mean_Z",
-        ]
-        + psa_columns
-        + fas_columns
-    ]
-
-    # Save the ground_motion_im_catalogue.csv
-    gm_final.to_csv(
-        output_dir / file_structure.PreFlatfileNames.GROUND_MOTION_IM_CATALOGUE,
-        index=False,
-    )
-
-
-def merge_flatfiles(main_dir: Path, bypass_records_ffp: Path = None):
-    """
-    Merge the flatfiles into the final flatfiles, separating the components
-    and ensuring that the data contains only the unique events and sites that made it to the IM calculation
-
-    Parameters
-    ----------
-    main_dir : Path
-        The main directory of the NZGMDB results (Highest level directory)
-    bypass_records_ffp : Path
-        The full file path to the bypass records file, which includes a custom fmin, fmax, and p_wave_ix
-    """
-    # Get the flatfile directory
-    flatfile_dir = file_structure.get_flatfile_dir(main_dir)
-
-    # Load the files
-    event_df = pd.read_csv(
-        flatfile_dir
-        / file_structure.PreFlatfileNames.EARTHQUAKE_SOURCE_TABLE_AFTERSHOCKS,
-        dtype={"evid": str},
-    )
-    geo_df = pd.read_csv(
-        flatfile_dir / file_structure.PreFlatfileNames.EARTHQUAKE_SOURCE_GEOMETRY,
-        dtype={"evid": str},
-    )
-    sta_mag_df = pd.read_csv(
-        flatfile_dir / file_structure.PreFlatfileNames.STATION_MAGNITUDE_TABLE_GEONET,
-        dtype={"evid": str},
-    )
-    if (flatfile_dir / file_structure.PreFlatfileNames.PHASE_ARRIVAL_TABLE).exists():
-        phase_table_df = pd.read_csv(
-            flatfile_dir / file_structure.PreFlatfileNames.PHASE_ARRIVAL_TABLE
-        )
-    else:
-        phase_table_df = pd.DataFrame(
-            columns=[
-                "record_id",
-                "p_wave_ix",
-                "p_wave_datetime",
-                "p_wave_prob",
-                "s_wave_ix",
-                "s_wave_datetime",
-                "s_wave_prob",
-                "evid_datetime",
-            ]
-        )
-    prop_df = pd.read_csv(
-        flatfile_dir / file_structure.PreFlatfileNames.PROPAGATION_TABLE,
-        dtype={"evid": str},
-    )
-    im_df = pd.read_csv(
-        flatfile_dir / file_structure.PreFlatfileNames.GROUND_MOTION_IM_CATALOGUE,
-        dtype={"loc": str, "evid": str},
-    )
-    site_basin_df = pd.read_csv(
-        flatfile_dir / file_structure.PreFlatfileNames.SITE_TABLE
-    )
-
     # Get the recorders information for location codes
     config = cfg.Config()
     locations_url = config.get_value("locations_url")
-    locations_df = pd.read_csv(locations_url)
+    # Location codes are str, so "00" is not read as 0
+    locations_df = pd.read_csv(locations_url, dtype={"Location": str})
     # Ensure the Station and Location pairings are unique
     locations_df = locations_df.drop_duplicates(subset=["Station", "Location"])
 
-    # Ensure correct strike and rake values
-    event_df.loc[event_df.strike == 360, "strike"] = 0
-    event_df.loc[event_df.rake > 180, "rake"] -= 360
+    # Merge the locations_df with the station_df to get extra loc_elev from locations_df
+    station_df = station_df.merge(
+        locations_df[["Station", "Location", "Depth"]],
+        left_on=["sta", "loc"],
+        right_on=["Station", "Location"],
+        how="outer",
+    )
 
-    # Get unique events that made it to the IM calculation
-    unique_events = im_df.evid.unique()
-    # Ensure that the other dfs only have the unique events
-    event_df = event_df[event_df.evid.isin(unique_events)]
-    geo_df = geo_df[geo_df.evid.isin(unique_events)]
+    # Remove rows where sta is NaN
+    station_df = station_df[station_df["sta"].notna()]
 
-    phase_table_df = phase_table_df[
-        phase_table_df["record_id"].isin(im_df["record_id"])
+    # Fill the loc_elev with the locations depth when the loc_elev is NaN
+    station_df["loc_elev"] = station_df["loc_elev"].fillna(station_df["Depth"])
+
+    # Apply negative to the loc_elev column to convert to elevation
+    station_df["loc_elev"] = -station_df["loc_elev"]
+
+    # Fill NaN start and end times
+    station_df["start_time"] = station_df["start_time"].fillna(
+        pd.Timestamp("2000-01-01")
+    )
+    station_df["end_time"] = station_df["end_time"].fillna(pd.Timestamp.max)
+
+    # Ensure UTC datetime dtypes for the station time range comparison
+    station_df["start_time"] = pd.to_datetime(
+        station_df["start_time"], errors="coerce", utc=True
+    )
+    station_df["end_time"] = pd.to_datetime(
+        station_df["end_time"], errors="coerce", utc=True
+    )
+    gm_im_df_flat["datetime"] = pd.to_datetime(gm_im_df_flat["datetime"])
+
+    merged = pd.merge(
+        gm_im_df_flat.reset_index(), station_df, on=["sta", "loc", "chan"], how="left"
+    )
+    valid_matches = merged[
+        (merged["datetime"] >= merged["start_time"])
+        & (merged["datetime"] <= merged["end_time"])
     ]
-
-    # Ensure that the site_basin_df only has the unique sites found in the im_df
-    unique_sites = im_df["sta"].unique()
-    site_basin_df = site_basin_df[site_basin_df["sta"].isin(unique_sites)]
-
-    # Ensure the station magnitude table only has values of events and station pairs available in the im_df
-    unique_pairs_df = im_df[["evid", "sta"]].drop_duplicates()
-    sta_mag_df = pd.merge(sta_mag_df, unique_pairs_df, on=["evid", "sta"], how="inner")
-
-    # Get a list of sites not found in the site basin df
-    missing_sites = set(unique_sites) - set(site_basin_df["sta"].unique())
-    # Save the missing sites
-    missing_sites_df = pd.DataFrame(missing_sites, columns=["sta"])
-    missing_sites_df.to_csv(
-        flatfile_dir / file_structure.SkippedRecordFilenames.MISSING_SITES, index=False
+    # Sort to ensure deterministic selection of the first match, then drop duplicates.
+    first_matches = valid_matches.sort_values("start_time").drop_duplicates(
+        subset="index", keep="first"
+    )
+    # Map the loc_elev back to the gm_im_df_flat dataframe.
+    gm_im_df_flat["loc_elev"] = gm_im_df_flat.index.map(
+        first_matches.set_index("index")["loc_elev"]
     )
 
-    # Rename all the gmc column names to remove the middle _mean
-    im_df = im_df.rename(
-        columns={
-            "score_mean_X": "score_X",
-            "fmin_mean_X": "fmin_X",
-            "fmax_mean_X": "fmax_X",
-            "multi_mean_X": "multi_X",
-            "score_mean_Y": "score_Y",
-            "fmin_mean_Y": "fmin_Y",
-            "fmax_mean_Y": "fmax_Y",
-            "multi_mean_Y": "multi_Y",
-            "score_mean_Z": "score_Z",
-            "fmin_mean_Z": "fmin_Z",
-            "fmax_mean_Z": "fmax_Z",
-            "multi_mean_Z": "multi_Z",
-        }
-    )
-
-    # Merge event data with the IM data
-    gm_im_df_flat = im_df.merge(
-        event_df[
-            [
-                "evid",
-                "datetime",
-                "lat",
-                "lon",
-                "depth",
-                "mag",
-                "mag_type",
-                "tect_class",
-                "reloc",
-                "domain_no",
-                "domain_type",
-                "strike",
-                "dip",
-                "rake",
-                "f_length",
-                "f_width",
-                "f_type",
-                "z_tor",
-                "z_bor",
-                "aftershock_flag_crjb0",
-                "cluster_flag_crjb0",
-                "aftershock_flag_crjb2",
-                "cluster_flag_crjb2",
-                "aftershock_flag_crjb5",
-                "cluster_flag_crjb5",
-                "aftershock_flag_crjb10",
-                "cluster_flag_crjb10",
-            ]
-        ],
-        on="evid",
-        how="left",
-    )
-    gm_im_df_flat = gm_im_df_flat.rename(
-        columns={"lat": "ev_lat", "lon": "ev_lon", "depth": "ev_depth"}
-    )
-
-    # Merge in the site data
-    gm_im_df_flat = gm_im_df_flat.merge(
-        site_basin_df[
-            [
-                "sta",
-                "lat",
-                "lon",
-                "elev",
-                "Vs30",
-                "Vs30_std",
-                "Q_Vs30",
-                "T0",
-                "T0_std",
-                "Q_T0",
-                "Z1.0",
-                "Z1.0_std",
-                "Q_Z1.0",
-                "Z2.5",
-                "Z2.5_std",
-                "Q_Z2.5",
-                "site_domain_no",
-            ]
-        ],
-        on="sta",
-        how="left",
-    )
-    gm_im_df_flat = gm_im_df_flat.rename(
-        columns={"lat": "sta_lat", "lon": "sta_lon", "elev": "sta_elev"}
-    )
-
-    # Find the station location information with the inventory lat, lon and elev
-    config = cfg.Config()
-    channel_codes = ",".join(config.get_value("channel_codes"))
-    client_NZ = FDSN_Client("GEONET")
-    inventory = client_NZ.get_stations(channel=channel_codes, level="response")
-    station_info = [
-        [
-            station.code,
-            station.latitude,
-            station.longitude,
-            station.elevation,
-        ]
-        for network in inventory
-        for station in network
-    ]
-    station_df = pd.DataFrame(
-        station_info, columns=["sta", "sta_lat", "sta_lon", "sta_elev"]
-    )
-
-    # Merge the station information into the gm_im_df_flat
-    gm_im_df_flat = gm_im_df_flat.merge(
-        station_df[["sta", "sta_lat", "sta_lon", "sta_elev"]],
-        on="sta",
-        how="left",
-        suffixes=("", "_new"),
-    )
-
-    # Find where sta_lat is nan and replace with the inventorys lat, lon and elev
-    gm_im_df_flat["sta_lat"] = gm_im_df_flat["sta_lat"].fillna(
-        gm_im_df_flat["sta_lat_new"]
-    )
-    gm_im_df_flat["sta_lon"] = gm_im_df_flat["sta_lon"].fillna(
-        gm_im_df_flat["sta_lon_new"]
-    )
-    gm_im_df_flat["sta_elev"] = gm_im_df_flat["sta_elev"].fillna(
-        gm_im_df_flat["sta_elev_new"]
-    )
-
-    # Drop the new columns
-    gm_im_df_flat = gm_im_df_flat.drop(
-        columns=["sta_lat_new", "sta_lon_new", "sta_elev_new"]
-    )
-
-    # Merge in the location codes extra depth information where the station and location line up
-    # locations_df has the column "Station" and "Location" and "Depth"
-    gm_im_df_flat = (
-        gm_im_df_flat.merge(
-            locations_df[["Station", "Location", "Depth"]],
-            left_on=["sta", "loc"],
-            right_on=["Station", "Location"],
-            how="left",
-        )
-        .drop(columns=["Station", "Location"])
-        .rename(columns={"Depth": "loc_elev"})
-    )
-
-    # Flip the sign for the location elevation as it previously was depth
-    gm_im_df_flat["loc_elev"] = -gm_im_df_flat["loc_elev"]
+    # Replace -0.0 with 0.0 in the DataFrame
+    gm_im_df_flat = gm_im_df_flat.replace(-0.0, 0.0)
 
     # Add in a flag for when the location elevation is 0
     # Group by 'evid', 'sta', and 'chan'
@@ -438,8 +135,278 @@ def merge_flatfiles(main_dir: Path, bypass_records_ffp: Path = None):
         .eq(1),
         ["is_ground_level", "loc_elev"],
     ] = [True, 0.0]
-    # Replace -0.0 with 0.0 in the DataFrame
-    gm_im_df_flat = gm_im_df_flat.replace(-0.0, 0.0)
+
+    return gm_im_df_flat
+
+
+def merge_flatfiles(main_dir: Path, bypass_records_ffp: Path = None):
+    """
+    Merge the flatfiles into the final flatfiles, separating the components
+    and ensuring that the data contains only the unique events and sites that made it to the IM calculation
+
+    Parameters
+    ----------
+    main_dir : Path
+        The main directory of the NZGMDB results (Highest level directory)
+    bypass_records_ffp : Path
+        The full file path to the bypass records file, which includes a custom fmin, fmax, and p_wave_ix
+    """
+    # Get the flatfile directory
+    flatfile_dir = file_structure.get_flatfile_dir(main_dir)
+
+    # Load the files
+    gmc_ffp = flatfile_dir / file_structure.FlatfileNames.GMC_PREDICTIONS
+    if not gmc_ffp.exists() or not gmc_ffp.stat().st_size:
+        gmc_df = pd.DataFrame(
+            columns=[
+                "record",
+                "score_mean_X",
+                "fmin_mean_X",
+                "multi_mean_X",
+                "score_mean_Y",
+                "fmin_mean_Y",
+                "multi_mean_Y",
+                "score_mean_Z",
+                "fmin_mean_Z",
+                "multi_mean_Z",
+            ]
+        )
+    else:
+        gmc_df = pd.read_csv(gmc_ffp)
+
+        # Define the columns to be grouped
+        columns = ["score_mean", "fmin_mean", "multi_mean"]
+
+        # Group by 'record' and 'component', then aggregate the columns
+        gmc_df = gmc_df.groupby(["record", "component"])[columns].mean().unstack()
+
+        # Join the column names to score_mean_X etc.
+        gmc_df.columns = ["_".join(col) for col in gmc_df.columns]
+
+        gmc_df = gmc_df.reset_index()
+
+    fmax_ffp = flatfile_dir / file_structure.FlatfileNames.FMAX
+    fmax_df = (
+        pd.DataFrame(columns=["record_id", "fmax_000", "fmax_090", "fmax_ver"])
+        if not fmax_ffp.exists() or not fmax_ffp.stat().st_size
+        else pd.read_csv(fmax_ffp)
+    )
+    event_df = pd.read_csv(
+        flatfile_dir
+        / file_structure.PreFlatfileNames.EARTHQUAKE_SOURCE_TABLE_AFTERSHOCKS,
+        dtype={"evid": str},
+    )
+    geo_df = pd.read_csv(
+        flatfile_dir / file_structure.PreFlatfileNames.EARTHQUAKE_SOURCE_GEOMETRY,
+        dtype={"evid": str},
+    )
+    sta_mag_df = pd.read_csv(
+        flatfile_dir
+        / file_structure.PreFlatfileNames.STATION_MAGNITUDE_TABLE_EXTRACTION,
+        dtype={"evid": str, "loc": str},
+    )
+    # Empty loc codes are "00", matching the record_id
+    sta_mag_df["loc"] = sta_mag_df["loc"].fillna("00")
+    if (flatfile_dir / file_structure.PreFlatfileNames.PHASE_ARRIVAL_TABLE).exists():
+        phase_table_df = pd.read_csv(
+            flatfile_dir / file_structure.PreFlatfileNames.PHASE_ARRIVAL_TABLE
+        )
+    else:
+        phase_table_df = pd.DataFrame(
+            columns=[
+                "record_id",
+                "p_wave_ix",
+                "p_wave_datetime",
+                "p_wave_prob",
+                "s_wave_ix",
+                "s_wave_datetime",
+                "s_wave_prob",
+                "evid_datetime",
+            ]
+        )
+    prop_df = pd.read_csv(
+        flatfile_dir / file_structure.PreFlatfileNames.PROPAGATION_TABLE,
+        dtype={"evid": str},
+    )
+    im_df = pd.read_parquet(
+        file_structure.get_im_component_dir(main_dir, "rotd50"),
+        columns=["record_id", "evid", "sta", "chan", "loc"],
+    )
+    site_basin_df = pd.read_csv(
+        flatfile_dir / file_structure.PreFlatfileNames.SITE_TABLE
+    )
+    station_df = pd.read_csv(
+        flatfile_dir / file_structure.PreFlatfileNames.STATION_TABLE,
+        dtype={"loc": str},
+    )
+    station_extraction_df = pd.read_csv(
+        flatfile_dir / file_structure.PreFlatfileNames.STATION_EXTRACTION_TABLE_GEONET,
+        dtype={"evid": str},
+    )
+    multi_event_df = pd.read_csv(
+        flatfile_dir / file_structure.PreFlatfileNames.MULTI_EVENT_TABLE,
+    )
+
+    # Ensure correct strike and rake values
+    event_df.loc[event_df.strike == 360, "strike"] = 0
+    event_df.loc[event_df.rake > 180, "rake"] -= 360
+
+    # Get unique events that made it to the IM calculation
+    unique_events = im_df.evid.unique()
+    # Ensure that the other dfs only have the unique events
+    event_df = event_df[event_df.evid.isin(unique_events)]
+    geo_df = geo_df[geo_df.evid.isin(unique_events)]
+
+    phase_table_df = phase_table_df[
+        phase_table_df["record_id"].isin(im_df["record_id"])
+    ]
+
+    multi_event_df = multi_event_df[
+        multi_event_df["record_id"].isin(im_df["record_id"])
+    ]
+
+    # Ensure that the site_basin_df only has the unique sites found in the im_df
+    unique_sites = im_df["sta"].unique()
+    site_basin_df = site_basin_df[site_basin_df["sta"].isin(unique_sites)]
+    station_df = station_df[station_df["sta"].isin(unique_sites)]
+
+    # Ensure the station magnitude table only has values of events and station pairs available in the im_df
+    unique_pairs_df = im_df[["evid", "sta"]].drop_duplicates()
+    sta_mag_df = pd.merge(sta_mag_df, unique_pairs_df, on=["evid", "sta"], how="inner")
+
+    # Ensure the station extraction table only has values of events and station pairs available in the im_df
+    station_extraction_df = pd.merge(
+        station_extraction_df, unique_pairs_df, on=["evid", "sta"], how="inner"
+    )
+
+    # Get a list of sites not found in the site basin df
+    missing_sites = set(unique_sites) - set(site_basin_df["sta"].unique())
+    # Save the missing sites
+    missing_sites_df = pd.DataFrame(missing_sites, columns=["sta"])
+    missing_sites_df.to_csv(
+        flatfile_dir / file_structure.SkippedRecordFilenames.MISSING_SITES, index=False
+    )
+
+    # Merge in the gmc df
+    gmc_df = gmc_df.rename(
+        columns={
+            "record": "record_id",
+            "score_mean_X": "score_X",
+            "fmin_mean_X": "fmin_X",
+            "fmax_mean_X": "fmax_X",
+            "multi_mean_X": "multi_X",
+            "score_mean_Y": "score_Y",
+            "fmin_mean_Y": "fmin_Y",
+            "fmax_mean_Y": "fmax_Y",
+            "multi_mean_Y": "multi_Y",
+            "score_mean_Z": "score_Z",
+            "fmin_mean_Z": "fmin_Z",
+            "fmax_mean_Z": "fmax_Z",
+            "multi_mean_Z": "multi_Z",
+        }
+    )
+    im_df = im_df.merge(gmc_df, on="record_id", how="left")
+
+    # Merge in the fmax df
+    fmax_df = fmax_df.rename(
+        columns={
+            "fmax_000": "fmax_X",
+            "fmax_090": "fmax_Y",
+            "fmax_ver": "fmax_Z",
+        }
+    )
+    im_df = im_df.merge(fmax_df, on="record_id", how="left")
+
+    # Merge event data with the IM data
+    gm_im_df_flat = im_df.merge(
+        event_df[
+            [
+                "evid",
+                "datetime",
+                "lat",
+                "lon",
+                "depth",
+                "mag",
+                "mag_type",
+                "tect_class",
+                "reloc",
+                "domain_no",
+                "domain_type",
+                "strike",
+                "dip",
+                "rake",
+                "f_length",
+                "f_width",
+                "f_type",
+                "z_tor",
+                "z_bor",
+                "aftershock_flag_crjb0",
+                "cluster_flag_crjb0",
+                "aftershock_flag_crjb2",
+                "cluster_flag_crjb2",
+                "aftershock_flag_crjb5",
+                "cluster_flag_crjb5",
+                "aftershock_flag_crjb10",
+                "cluster_flag_crjb10",
+            ]
+        ],
+        on="evid",
+        how="left",
+    )
+    gm_im_df_flat = gm_im_df_flat.rename(
+        columns={"lat": "ev_lat", "lon": "ev_lon", "depth": "ev_depth"}
+    )
+
+    # Create the site basin df to merge with only 1 sta value
+    merge_site_table = site_basin_df.drop_duplicates(subset=["sta"])
+
+    # Merge in the site data
+    gm_im_df_flat = gm_im_df_flat.merge(
+        merge_site_table[
+            [
+                "provider",
+                "net",
+                "sta",
+                "lat",
+                "lon",
+                "elev",
+                "Vs30",
+                "Vs30_std",
+                "Q_Vs30",
+                "T0",
+                "T0_std",
+                "Q_T0",
+                "Z1.0",
+                "Z1.0_std",
+                "Q_Z1.0",
+                "Z2.5",
+                "Z2.5_std",
+                "Q_Z2.5",
+                "site_domain_no",
+            ]
+        ],
+        on="sta",
+        how="left",
+    )
+    gm_im_df_flat = gm_im_df_flat.rename(
+        columns={"lat": "sta_lat", "lon": "sta_lon", "elev": "sta_elev"}
+    )
+
+    # Add in the ground level location elevation information
+    gm_im_df_flat = add_ground_level(station_df, gm_im_df_flat)
+
+    # Add in multi_event information
+    gm_im_df_flat = gm_im_df_flat.merge(
+        multi_event_df[
+            [
+                "record_id",
+                "stalta_score",
+                "sync_event",
+            ]
+        ],
+        on="record_id",
+        how="left",
+    )
 
     # Remove duplicated columns in prop_df
     prop_df["evid_sta"] = prop_df["evid"].astype(str) + "_" + prop_df["sta"].astype(str)
@@ -516,6 +483,7 @@ def merge_flatfiles(main_dir: Path, bypass_records_ffp: Path = None):
         phase_table_df = pd.concat([phase_table_df, new_records])
 
     # Add in the default fmin values if they are nan
+    config = cfg.Config()
     default_fmin = config.get_value("low_cut_default")
     for col in ["fmin_X", "fmin_Y", "fmin_Z"]:
         gm_im_df_flat[col] = gm_im_df_flat[col].fillna(default_fmin)
@@ -528,16 +496,51 @@ def merge_flatfiles(main_dir: Path, bypass_records_ffp: Path = None):
     gm_im_df_flat["LPF_h"] = gm_im_df_flat[["fmax_X", "fmax_Y"]].min(axis=1)
     gm_im_df_flat["LPF_v"] = gm_im_df_flat["fmax_Z"]
 
-    # Sort the rows
-    gm_im_df_flat = gm_im_df_flat.sort_values(["datetime", "sta", "component"])
+    # Save final outputs
+    event_df.to_csv(
+        flatfile_dir / file_structure.FlatfileNames.EARTHQUAKE_SOURCE_TABLE, index=False
+    )
+    geo_df.to_csv(
+        flatfile_dir / file_structure.FlatfileNames.EARTHQUAKE_SOURCE_GEOMETRY,
+        index=False,
+    )
+    sta_mag_df.to_csv(
+        flatfile_dir / file_structure.FlatfileNames.STATION_MAGNITUDE_TABLE, index=False
+    )
+    station_extraction_df.to_csv(
+        flatfile_dir / file_structure.FlatfileNames.STATION_EXTRACTION_TABLE,
+        index=False,
+    )
+    multi_event_df.to_csv(
+        flatfile_dir / file_structure.FlatfileNames.MULTI_EVENT_TABLE, index=False
+    )
+    phase_table_df.to_csv(
+        flatfile_dir / file_structure.FlatfileNames.PHASE_ARRIVAL_TABLE, index=False
+    )
+    site_basin_df.to_csv(
+        flatfile_dir / file_structure.FlatfileNames.SITE_TABLE, index=False
+    )
+    station_df.to_csv(
+        flatfile_dir / file_structure.FlatfileNames.STATION_TABLE, index=False
+    )
+    prop_df.to_csv(
+        flatfile_dir / file_structure.FlatfileNames.PROPAGATION_TABLE, index=False
+    )
 
-    # Re-sort the columns
-    psa_columns = gm_im_df_flat.columns[
-        gm_im_df_flat.columns.str.contains("pSA")
-    ].tolist()
-    fas_columns = gm_im_df_flat.columns[
-        gm_im_df_flat.columns.str.contains("FAS")
-    ].tolist()
+    # Sort the rows
+    gm_im_df_flat = gm_im_df_flat.sort_values(["datetime", "sta"])
+
+    psa_periods = np.asarray(config.get_value("psa_periods"))
+    fas_frequencies = np.logspace(
+        np.log10(config.get_value("common_frequency_start")),
+        np.log10(config.get_value("common_frequency_end")),
+        num=config.get_value("common_frequency_num"),
+    )
+    psa_columns = [f"pSA_{p}" for p in psa_periods]
+    # FAS columns are labelled the same way as in the IM calculation
+    fas_columns = [
+        f"FAS_{im_calculation.frequency_label(freq)}" for freq in fas_frequencies
+    ]
     columns = (
         [
             "record_id",
@@ -546,7 +549,8 @@ def merge_flatfiles(main_dir: Path, bypass_records_ffp: Path = None):
             "sta",
             "loc",
             "chan",
-            "component",
+            "provider",
+            "net",
             "ev_lat",
             "ev_lon",
             "ev_depth",
@@ -593,6 +597,8 @@ def merge_flatfiles(main_dir: Path, bypass_records_ffp: Path = None):
             "site_domain_no",
             "PGA",
             "PGV",
+            "PGD",
+            "MMI",
             "CAV",
             "CAV5",
             "AI",
@@ -610,6 +616,8 @@ def merge_flatfiles(main_dir: Path, bypass_records_ffp: Path = None):
             "fmin_Z",
             "fmax_Z",
             "multi_Z",
+            "stalta_score",
+            "sync_event",
             "HPF_h",
             "HPF_v",
             "LPF_h",
@@ -626,97 +634,91 @@ def merge_flatfiles(main_dir: Path, bypass_records_ffp: Path = None):
         + psa_columns
         + fas_columns
     )
-    gm_im_df_flat = gm_im_df_flat[columns]
 
-    # Separate into different component files
-    (
-        df_000_flat,
-        df_090_flat,
-        df_ver_flat,
-        df_geomean_flat,
-        df_rotd0_flat,
-        df_rotd50_flat,
-        df_rotd100_flat,
-        df_eas_flat,
-    ) = (
-        gm_im_df_flat[gm_im_df_flat.component == "000"],
-        gm_im_df_flat[gm_im_df_flat.component == "090"],
-        gm_im_df_flat[gm_im_df_flat.component == "ver"],
-        gm_im_df_flat[gm_im_df_flat.component == "geom"],
-        gm_im_df_flat[gm_im_df_flat.component == "rotd0"],
-        gm_im_df_flat[gm_im_df_flat.component == "rotd50"],
-        gm_im_df_flat[gm_im_df_flat.component == "rotd100"],
-        gm_im_df_flat[gm_im_df_flat.component == "eas"],
-    )
+    # IM component directory and the final flatfile it is saved to
+    component_flatfiles = {
+        "000": file_structure.FlatfileNames.GROUND_MOTION_IM_000_FLAT,
+        "000_fas": file_structure.FlatfileNames.GROUND_MOTION_IM_000_FAS_FLAT,
+        "090": file_structure.FlatfileNames.GROUND_MOTION_IM_090_FLAT,
+        "090_fas": file_structure.FlatfileNames.GROUND_MOTION_IM_090_FAS_FLAT,
+        "ver": file_structure.FlatfileNames.GROUND_MOTION_IM_VER_FLAT,
+        "ver_fas": file_structure.FlatfileNames.GROUND_MOTION_IM_VER_FAS_FLAT,
+        "geom": file_structure.FlatfileNames.GROUND_MOTION_IM_GEOM_FLAT,
+        "geom_fas": file_structure.FlatfileNames.GROUND_MOTION_IM_GEOM_FAS_FLAT,
+        "rotd0": file_structure.FlatfileNames.GROUND_MOTION_IM_ROTD0_FLAT,
+        "rotd50": file_structure.FlatfileNames.GROUND_MOTION_IM_ROTD50_FLAT,
+        "rotd100": file_structure.FlatfileNames.GROUND_MOTION_IM_ROTD100_FLAT,
+        "rotd0_orientation": file_structure.FlatfileNames.GROUND_MOTION_IM_ROTD0_ORIENTATION_FLAT,
+        "rotd100_orientation": file_structure.FlatfileNames.GROUND_MOTION_IM_ROTD100_ORIENTATION_FLAT,
+        "eas_fas": file_structure.FlatfileNames.GROUND_MOTION_IM_EAS_FAS_FLAT,
+    }
 
-    # Remove NaN columns from the flatfiles with invalid components
-    columns_remove_rotd = ["CAV", "CAV5", "AI", "Ds575", "Ds595"] + fas_columns
-    columns_remove_eas = [
-        "PGA",
-        "PGV",
-        "CAV",
-        "CAV5",
-        "AI",
-        "Ds575",
-        "Ds595",
-    ] + psa_columns
-    df_rotd0_flat = df_rotd0_flat.drop(columns=columns_remove_rotd)
-    df_rotd50_flat = df_rotd50_flat.drop(columns=columns_remove_rotd)
-    df_rotd100_flat = df_rotd100_flat.drop(columns=columns_remove_rotd)
-    df_eas_flat = df_eas_flat.drop(columns=columns_remove_eas)
+    # Save the flatfiles
+    gm_im_df_flat = gm_im_df_flat.drop(columns=["evid", "sta", "chan", "loc"])
 
-    # Save final outputs
-    event_df.to_csv(
-        flatfile_dir / file_structure.FlatfileNames.EARTHQUAKE_SOURCE_TABLE, index=False
-    )
-    geo_df.to_csv(
-        flatfile_dir / file_structure.FlatfileNames.EARTHQUAKE_SOURCE_GEOMETRY,
-        index=False,
-    )
-    sta_mag_df.to_csv(
-        flatfile_dir / file_structure.FlatfileNames.STATION_MAGNITUDE_TABLE, index=False
-    )
-    phase_table_df.to_csv(
-        flatfile_dir / file_structure.FlatfileNames.PHASE_ARRIVAL_TABLE, index=False
-    )
-    site_basin_df.to_csv(
-        flatfile_dir / file_structure.FlatfileNames.SITE_TABLE, index=False
-    )
-    prop_df.to_csv(
-        flatfile_dir / file_structure.FlatfileNames.PROPAGATION_TABLE, index=False
-    )
-    df_000_flat.to_csv(
-        flatfile_dir / file_structure.FlatfileNames.GROUND_MOTION_IM_000_FLAT,
-        index=False,
-    )
-    df_090_flat.to_csv(
-        flatfile_dir / file_structure.FlatfileNames.GROUND_MOTION_IM_090_FLAT,
-        index=False,
-    )
-    df_ver_flat.to_csv(
-        flatfile_dir / file_structure.FlatfileNames.GROUND_MOTION_IM_VER_FLAT,
-        index=False,
-    )
-    df_geomean_flat.to_csv(
-        flatfile_dir / file_structure.FlatfileNames.GROUND_MOTION_IM_GEOM_FLAT,
-        index=False,
-    )
-    df_rotd0_flat.to_csv(
-        flatfile_dir / file_structure.FlatfileNames.GROUND_MOTION_IM_ROTD0_FLAT,
-        index=False,
-    )
-    df_rotd50_flat.to_csv(
-        flatfile_dir / file_structure.FlatfileNames.GROUND_MOTION_IM_ROTD50_FLAT,
-        index=False,
-    )
-    df_rotd100_flat.to_csv(
-        flatfile_dir / file_structure.FlatfileNames.GROUND_MOTION_IM_ROTD100_FLAT,
-        index=False,
-    )
-    df_eas_flat.to_csv(
-        flatfile_dir / file_structure.FlatfileNames.GROUND_MOTION_IM_EAS_FLAT,
-        index=False,
-    )
+    for component, final_output in component_flatfiles.items():
+        component_dir = file_structure.get_im_component_dir(main_dir, component)
+        # Components are only written when calculated (e.g. no FAS in real-time runs)
+        if not component_dir.exists():
+            print(f"Skipping {final_output}, no IM results for component {component}")
+            continue
+        df = pd.read_parquet(component_dir)
+
+        # Drop component column
+        df = df.drop(columns=["component"])
+
+        # Merge in the gm_im_df_flat columns
+        df = df.merge(gm_im_df_flat, on="record_id", how="left")
+
+        # Keep only columns that exist in the dataframe
+        existing_columns = [col for col in columns if col in df.columns]
+
+        # Reorder columns
+        df = df[existing_columns]
+
+        # Save with gzip compression
+        df.to_parquet(
+            flatfile_dir / final_output,
+            compression="gzip",
+            index=False,
+        )
+
+
+def read_flatfile(ffp: Path) -> pd.DataFrame:
+    """
+    Read a flatfile, as parquet or csv based on its suffix.
+
+    Parameters
+    ----------
+    ffp : Path
+        The full file path to the flatfile
+
+    Returns
+    -------
+    pd.DataFrame
+        The flatfile dataframe
+    """
+    if ffp.suffix == ".parquet":
+        return pd.read_parquet(ffp)
+    # Location codes are str, so "00" is not read as 0
+    return pd.read_csv(ffp, dtype={"evid": str, "loc": str})
+
+
+def write_flatfile(df: pd.DataFrame, ffp: Path):
+    """
+    Write a flatfile, as parquet or csv based on its suffix.
+
+    Parameters
+    ----------
+    df : pd.DataFrame
+        The flatfile dataframe
+    ffp : Path
+        The full file path to write to
+    """
+    if ffp.suffix == ".parquet":
+        df.to_parquet(ffp, compression="gzip", index=False)
+    else:
+        df.to_csv(ffp, index=False)
 
 
 def merge_dbs(
@@ -737,80 +739,60 @@ def merge_dbs(
     output_dir : Path
         The directory to save the merged database
     """
+    # Columns that identify a unique row for the flatfiles not keyed on record_id
+    unique_keys = {
+        file_structure.FlatfileNames.EARTHQUAKE_SOURCE_TABLE: ["evid"],
+        file_structure.FlatfileNames.EARTHQUAKE_SOURCE_GEOMETRY: ["evid"],
+        file_structure.FlatfileNames.STATION_MAGNITUDE_TABLE: [
+            "evid",
+            "sta",
+            "chan",
+            "loc",
+        ],
+        file_structure.FlatfileNames.STATION_EXTRACTION_TABLE: [
+            "evid",
+            "provider",
+            "net",
+            "sta",
+        ],
+        file_structure.FlatfileNames.SITE_TABLE: ["sta"],
+        file_structure.FlatfileNames.STATION_TABLE: [
+            "sta",
+            "chan",
+            "loc",
+            "start_time",
+        ],
+        file_structure.FlatfileNames.PROPAGATION_TABLE: ["evid", "sta"],
+        file_structure.FlatfileNames.GMC_PREDICTIONS: ["record", "component"],
+    }
+
     # For each file in the flatfiles, merge the to_merge_db_dir into the main_db_dir
     for flatfile_name in file_structure.FlatfileNames:
-        main_df = pd.read_csv(flatfile_db_dir / flatfile_name, dtype={"evid": str})
-        to_merge_df = pd.read_csv(to_merge_db_dir / flatfile_name, dtype={"evid": str})
+        main_ffp = flatfile_db_dir / flatfile_name
+        to_merge_ffp = to_merge_db_dir / flatfile_name
+        if not main_ffp.exists() and not to_merge_ffp.exists():
+            print(f"Skipping {flatfile_name}, not found in either database")
+            continue
+        dfs = [read_flatfile(ffp) for ffp in [main_ffp, to_merge_ffp] if ffp.exists()]
+        merged_df = pd.concat(dfs, ignore_index=True)
 
+        # Replace values if they exist and append new ones
+        subset = unique_keys.get(flatfile_name, ["record_id"])
+        merged_df = merged_df.drop_duplicates(subset=subset, keep="last")
+
+        # Sort the rows
         if flatfile_name in [
             file_structure.FlatfileNames.EARTHQUAKE_SOURCE_TABLE,
             file_structure.FlatfileNames.EARTHQUAKE_SOURCE_GEOMETRY,
         ]:
-            # Merge based on evid, replace values if they exist and append new ones
-            main_df = pd.concat([main_df, to_merge_df]).drop_duplicates(
-                subset=["evid"], keep="last"
-            )
-            # Re-sort based on evid
-            main_df = main_df.sort_values("datetime")
-        elif flatfile_name == file_structure.FlatfileNames.STATION_MAGNITUDE_TABLE:
-            # Make the unique record_id col with the columns evid_sta_chan_loc
-            main_df["record_id"] = (
-                main_df["evid"]
-                + "_"
-                + main_df["sta"]
-                + "_"
-                + main_df["chan"]
-                + "_"
-                + main_df["loc"].astype(str)
-            )
-            to_merge_df["record_id"] = (
-                to_merge_df["evid"]
-                + "_"
-                + to_merge_df["sta"]
-                + "_"
-                + to_merge_df["chan"]
-                + "_"
-                + to_merge_df["loc"].astype(str)
-            )
-            # Merge on record_id, replace values if they exist and append new ones
-            main_df = pd.concat([main_df, to_merge_df]).drop_duplicates(
-                subset=["record_id"], keep="last"
-            )
-            # Re-sort based on record_id
-            main_df = main_df.sort_values("record_id")
-            # Remove the record_id column
-            main_df = main_df.drop(columns=["record_id"])
-        elif flatfile_name == file_structure.FlatfileNames.SITE_TABLE:
-            # Merge based on sta, replace values if they exist and append new ones
-            main_df = pd.concat([main_df, to_merge_df]).drop_duplicates(
-                subset=["sta"], keep="last"
-            )
-            # Re-sort based on sta
-            main_df = main_df.sort_values("sta")
-        elif flatfile_name == file_structure.FlatfileNames.PROPAGATION_TABLE:
-            # Merge based on evid_sta, replace values if they exist and append new ones
-            main_df["evid_sta"] = main_df["evid"] + "_" + main_df["sta"].astype(str)
-            to_merge_df["evid_sta"] = (
-                to_merge_df["evid"] + "_" + to_merge_df["sta"].astype(str)
-            )
-            main_df = pd.concat([main_df, to_merge_df]).drop_duplicates(
-                subset=["evid_sta"], keep="last"
-            )
-            # Re-sort based on evid_sta
-            main_df = main_df.sort_values("evid_sta")
-            # Remove the record_id column
-            main_df = main_df.drop(columns=["evid_sta"])
+            sort_columns = ["datetime"]
+        elif "flat" in flatfile_name:
+            sort_columns = ["datetime", "sta"]
         else:
-            # Merge on record_id, replace values if they exist and append new ones
-            main_df = pd.concat([main_df, to_merge_df]).drop_duplicates(
-                subset=["record_id"], keep="last"
-            )
-            # If the name of the file contains "flat" sort by datetime ,sta
-            if "flat" in flatfile_name:
-                main_df = main_df.sort_values(["datetime", "sta"])
-            else:
-                # Re-sort based on record_id
-                main_df = main_df.sort_values("record_id")
+            sort_columns = subset
+        sort_columns = [
+            col for col in sort_columns if col in merged_df.columns
+        ] or subset
+        merged_df = merged_df.sort_values(sort_columns)
 
-        # Save the merged database
-        main_df.to_csv(output_dir / flatfile_name, index=False)
+        write_flatfile(merged_df, output_dir / flatfile_name)

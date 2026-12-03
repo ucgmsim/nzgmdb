@@ -27,7 +27,7 @@ Optional parameters include:
 ## 📋 Prerequisites
 
 The Calculate Distances step requires the following inputs from previous pipeline steps:
-- **[Merge IM Results](Merge-IM-Results.md)** - Provides the merged intensity measure data with event-station pairs (This is to optimise the distance calculation with only the even-station pairs that actually have processed results)
+- **[IM Calculation](IM-Calculation.md)** - Provides the batched rotd50 IM parquet files with the event-station pairs (This is to optimise the distance calculation with only the event-station pairs that actually have processed results)
 
 ---
 
@@ -190,12 +190,12 @@ The system determines the correct nodal plane through the following hierarchy:
    - Extract nodal plane parameters and SRF points
    - Calculate weighted average of strike, dip, rake based on plane areas
 
-2. **Check Modified CMT Solutions** (Custom review for most likely nodal plane):
+2. **Check Reviewed CMT Solutions** (Custom review for most likely nodal plane):
    - Use predetermined preferred nodal plane
    - Extract strike, dip, rake values
    - Apply CCLD Method A
 
-3. **Check Standard CMT Solutions**: Search GeoNet CMT catalogue:
+3. **Check Standard CMT Solutions**: Search CMT catalogue:
    - Apply CCLD Method C with both nodal planes
 
 4. **Use Domain Default**: For events without CMT solutions:
@@ -244,9 +244,6 @@ Key parameters from `config.yaml` that control distance calculations:
 ### 🔹 Fault Discretisation
 - `points_per_km`: Resolution for SRF point generation (default: typically 2-4 points/km)
 
-### 🔹 External Data Sources
-- `cmt_url`: URL for GeoNet CMT solutions catalogue
-
 ---
 
 ## 📦 Output
@@ -254,7 +251,7 @@ Key parameters from `config.yaml` that control distance calculations:
 ### 🔹 Propagation Table
 The main output is a comprehensive CSV file containing distance metrics for every event-station pair:
 
-**File Location**: `flatfiles/propagation_table.csv`
+**File Location**: `flatfiles/propagation_path_table_all.csv` (filtered to `propagation_path_table.csv` by Merge flatfiles). The event table with the distance step updates is saved as `flatfiles/earthquake_source_table_distances.csv`.
 
 **Key Columns**
 
@@ -305,7 +302,7 @@ Additional fault parameters are merged into the earthquake source table:
 
 Additional geometry information is stored in a separate table for each of the planes used in the distance calculations (Some Faults like the FF Models have multiple planes):
 
-**File Location**: `flatfiles/earthquake_source_geometry.csv`
+**File Location**: `flatfiles/earthquake_source_geometry_all.csv` (filtered to `earthquake_source_geometry.csv` by Merge flatfiles)
 
 **Geometry Output Columns**
 
@@ -323,6 +320,7 @@ Additional geometry information is stored in a separate table for each of the pl
 | `z_bor`           | Depth to bottom of rupture                      | km      |
 | `hyp_lat`         | Hypocentre latitude                             | degrees |
 | `hyp_lon`         | Hypocentre longitude                            | degrees |
+| `hyp_depth`       | Hypocentre depth                                | km      |
 | `hyp_strike`      | The location of the hypocentre along-strike (expressed as a proportion of fault length).           | 0-1     |
 | `hyp_dip`         | The location of the hypocentre down-dip (expressed as a proportion of fault length).               | 0-1     |
 | `corner_0_lat`    | Latitude of top-left corner of fault plane      | degrees |
@@ -362,6 +360,6 @@ Additional geometry information is stored in a separate table for each of the pl
 
 ## 🔗 Related Steps
 
-- **Previous**: [Merge IM Results](Merge-IM-Results.md) - Provides the event-station pairs requiring distance calculations
+- **Previous**: [IM Calculation](IM-Calculation.md) - Provides the event-station pairs requiring distance calculations
 - **Next**: [Merge Aftershocks](Merge-Aftershocks.md) - Merges aftershock classifications and cluster labels into the earthquake source table
 - **Related**: [Add Tectonic Domain](Add-Tectonic-Domain.md) - Provides tectonic classifications used in CCLD method selection

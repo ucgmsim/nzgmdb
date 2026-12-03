@@ -37,31 +37,51 @@ nzgmdb_output/flatfiles/quality_skipped_records.csv
 ## 📋 Prerequisites
 
 The Quality-DB step requires the following inputs from previous pipeline step:
-- **[Merge Flatfiles](Merge-Flatfiles.md)** - Provides the consolidated ground motion IM catalogue and flatfiles to filter
+- **[Merge Flatfiles](Merge-Flatfiles.md)** - Provides the IM flatfiles (parquet) and the other flatfiles to filter
 
 ---
 
 ## ⚙️ Process
 
-The Quality-DB step loads the `ground_motion_im_rotd50_flat.csv` file and applies a comprehensive series of quality filters through the `apply_all_filters()` function. Each filter removes records that don't meet specific quality criteria, with detailed tracking of why records were excluded.
+The Quality-DB step loads the `ground_motion_im_table_rotd50_flat.parquet` file and applies a comprehensive series of quality filters through the `apply_all_filters()` function. Each filter removes records that don't meet specific quality criteria, with detailed tracking of why records were excluded.
 
 ### 🔹 Filter Sequence Overview
 
 The filtering process follows a systematic 9-step approach:
 
-1. **Filter by presence of GMC predictions**
-2. **Filter by score mean**
-3. **Filter by multi mean**
-4. **Filter by fmax**
-5. **Filter by fmin**
-6. **Filter by missing station information**
-7. **Ensure only ground level locations are used**
-8. **Filter out clipped records**
-9. **Select the appropriate channel for duplicate HN/BN records**
+1. **Filter by minimum magnitude**
+2. **Filter by presence of GMC predictions**
+3. **Filter by score mean**
+4. **Filter by multi mean**
+5. **Filter by fmax**
+6. **Filter by fmin**
+7. **Filter by missing station information**
+8. **Ensure only ground level locations are used**
+9. **Filter out clipped records**
+10. **Filter out jerk records**
+11. **Filter by sensitivity ignore list**
+12. **Filter by empirical prediction residuals**
+13. **Select the appropriate channel for duplicate HN/BN records**
 
 ### 🔹 Detailed Filter Descriptions
 
-#### 1. Filter by Presence of GMC Predictions
+#### 1. Filter by Minimum Magnitude
+
+**Purpose**: Removes records from events below a specified magnitude threshold.
+
+**Implementation**:
+- Uses the `mag` field in the event metadata
+- Default threshold: `min_mag = 3.5` (configurable in `config.yaml`)
+- Records with magnitude below threshold are removed
+
+
+**Configuration**:
+```yaml
+# Minimum magnitude for quality filtering in config.yaml
+quality_min_mag: 3.5  # Minimum magnitude for record inclusion
+```
+
+#### 2. Filter by Presence of GMC Predictions
 
 **Purpose**: Ensures all records have quality scores from the Ground Motion Classification (GMC) step.
 
@@ -75,7 +95,7 @@ The filtering process follows a systematic 9-step approach:
 
 ---
 
-#### 2. Filter by Score Mean
+#### 3. Filter by Score Mean
 
 **Purpose**: Removes records with low-quality waveforms based on GMC quality scores.
 
@@ -102,7 +122,7 @@ catalogue, skipped = apply_all_filters(catalogue, clipped_records_ffp,
 
 ---
 
-#### 3. Filter by Multi Mean
+#### 4. Filter by Multi Mean
 
 **Purpose**: Removes records with higher chance of multi-earthquakes.
 
@@ -129,7 +149,7 @@ catalogue, skipped = apply_all_filters(catalogue, clipped_records_ffp,
 
 ---
 
-#### 4. Filter by Fmax
+#### 5. Filter by Fmax
 
 **Purpose**: Ensures records have sufficient high-frequency content for analysis.
 
@@ -155,7 +175,7 @@ catalogue, skipped = apply_all_filters(catalogue, clipped_records_ffp,
 ```
 ---
 
-#### 5. Filter by Fmin
+#### 6. Filter by Fmin
 
 **Purpose**: Removes records where the minimum usable frequency is too high, indicating poor low-frequency signal quality.
 
@@ -182,7 +202,7 @@ catalogue, skipped = apply_all_filters(catalogue, clipped_records_ffp,
 
 ---
 
-#### 6. Filter by Missing Station Information
+#### 7. Filter by Missing Station Information
 
 **Purpose**: Removes records from stations lacking essential metadata for ground motion studies.
 
@@ -198,7 +218,7 @@ catalogue, skipped = apply_all_filters(catalogue, clipped_records_ffp,
 
 ---
 
-#### 7. Filter by Ground Level Locations
+#### 8. Filter by Ground Level Locations
 
 **Purpose**: Ensures only surface or near-surface recordings are included.
 
@@ -211,14 +231,14 @@ catalogue, skipped = apply_all_filters(catalogue, clipped_records_ffp,
 
 ---
 
-#### 8. Filter by Clipped Records
+#### 9. Filter by Clipped Records
 
-**Purpose**: Removes records identified as clipped during the initial Geonet processing step.
+**Purpose**: Removes records identified as clipped during the Waveform Extraction processing step.
 
 **Implementation**:
-- Reads the `clipped_records.csv` file created during Parse Geonet step
-- Removes any records that appear in the clipped records list
-- Clipping detection is based on configurable magnitude and distance thresholds in the Parse-Geonet Step.
+- Reads the `clipped_records.csv` file created during Waveform Extraction step
+- Removes any records that appear in the clipped records list reason
+- Clipping detection is based on configurable magnitude and distance thresholds in the Waveform Extraction Step.
 
 **Configuration**:
 ```yaml
@@ -234,34 +254,85 @@ clip_threshold: 0.2     # Threshold for clipping detection
 
 ---
 
-#### 9. Filter Duplicate Channels
+#### 10. Filter by Jerk Records
 
-**Purpose**: Selects the most appropriate channel when multiple instruments record the same event at the same station.
+**Purpose**: Removes records where it was identified that for some number of points the Jerk exceeded the median by 100 times for at least 1 trace during the Waveform Extraction processing step.
 
 **Implementation**:
-Creates unique `evid_sta` combinations and applies the following priority hierarchy for duplicate resolution:
+- Reads the `clipped_records.csv` file created during Waveform Extraction step
+- Removes any records that appear in the Jerk records list reason
 
-**Note**: Currently only HN / BN Channels are extracted during the Waveform Extraction step, so this filter is only applied to these channels, but has future potential to be expanded to broadband channels.
-
-**Priority Order**:
-1. **Bypass records** (highest priority - always retained)
-2. **HN channels** (Strong motion sensors, high frequency response)
-3. **BN channels** (Strong motion sensors, lower frequency response) 
-4. **HH channels** (Broadband sensors, higher priority)
-5. **All other channels** (Broadband sensors, lowest priority)
-
-**Selection Logic**:
-- Groups records by event ID and station combination
-- Identifies all duplicate groups (multiple channels for same event/station)
-- Assigns priority scores based on channel type
-- Retains the highest priority record from each group
-- Removes all other duplicates
-
-**Bypass**: Records in bypass list receive highest priority (priority = 0) and are always selected over other channels.
-
-**Adjustable Parameters**: The priority hierarchy is fixed but can be effectively overridden using the bypass records feature.
+**Bypass**: Records in bypass list are retained even if identified as jerk records.
 
 ---
+
+#### 11. Filter by Sensitivity Ignore List
+
+**Purpose**: Removes records known to be problematic in the BroadBand sensors, such as early deployments with potential calibration errors.
+
+**Implementation**:
+- Loads a pre-defined ignore list from `sensitivity_ignore.csv` in the data registry.
+- Matches records by `sta`, `chan`, `loc` and checks if their timestamp falls within the specified `start_date`–`end_date` range.
+
+**Filtering Logic**:
+- Removes matching records unless they are part of the bypass list.
+
+**Bypass**: Records listed in the bypass list are not filtered, even if matched in the ignore file.
+
+---
+
+#### 12. Filter by Empirical Prediction Residuals
+
+**Purpose**: Removes records with ground motion values significantly inconsistent with empirical ground motion prediction models.
+
+**Implementation**:
+- Uses the **Atkinson (2022)** GMM to compute predicted pSA values for records, based on magnitude, distance, Vs30, and other metadata.
+- Separates records into tectonic types (Interface, Slab, Crustal) for model application.
+- Computes:
+  - **Mean residual**: Mean total residual across pSA periods (0.01–10.0s)
+  - **Max residual**: Max total residual across pSA periods (0.01–10.0s)
+
+**Thresholds**:
+- `mean_residual_threshold` and `max_residual_threshold` can be set in the configuration file or passed explicitly to the function.
+
+**Filtering Logic**:
+- Records are removed if either:
+  - Mean residual exceeds the configured threshold, or
+  - Max residual exceeds the configured threshold
+- Records in the bypass list are not filtered regardless of their residuals.
+
+**Bypass**: All residual filters are skipped for records explicitly listed in the bypass array.
+
+**NZGMDB Configuration**:
+```yaml
+mean_residual_threshold: 4
+max_residual_threshold: 6
+```
+
+---
+
+#### 13. Filter Duplicate Channels
+
+**Purpose**: Retains the highest-priority record when multiple instruments record the same event at the same station.
+
+**Implementation**:
+- Combines event ID and station name into a unique `evid_sta` identifier.
+- Assigns priority levels to records based on channel type and bypass status.
+- Retains only the highest-priority channel per `evid_sta` group.
+
+**Channel Priority Order**:
+1. **Bypass records** (priority = 0)
+2. **HN channels** (Strong motion sensors, high frequency response) – priority = 1  
+3. **BN channels** (Strong motion sensors, lower frequency response) – priority = 2  
+4. **HH channels** (Broadband sensors, high frequency) – priority = 3  
+5. **All other channels** are discarded before selection.
+
+**Selection Logic**:
+- Bypass records are always kept regardless of channel type.
+- Within each group of duplicate records (same `evid_sta`), the record with the **lowest priority score** is retained.
+- Channels not in the HN, BN, or HH categories are excluded **prior** to duplicate resolution.
+
+**Bypass**: Records in bypass list override all priority rules.
 
 ### 🔹 Configuration Parameters
 
@@ -315,19 +386,30 @@ After the rotd50 flatfile is filtered, the step then filters the rest of the fla
 
 The quality database creates filtered versions of all flatfiles, ensuring consistency across the entire dataset:
 
+The IM flatfiles are read from the parquet flatfiles, but every quality database output is saved as **CSV**.
+
 | File                                      | Description                                                                   |
 |-------------------------------------------|-------------------------------------------------------------------------------|
-| `ground_motion_im_rotd50_flat.csv`        | RotD50 filtered intensity measure catalogue with quality metrics                |
-| `ground_motion_im_table_000_flat.csv`     | 000 component filtered intensity measure catalogue with quality metrics         |
-| `ground_motion_im_table_090_flat.csv`     | 090 component filtered intensity measure catalogue with quality metrics         |
-| `ground_motion_im_table_ver_flat.csv`     | Vertical component filtered intensity measure catalogue with quality metrics  n |
-| `ground_motion_im_table_rotd0_flat.csv`   | RotD0 filtered intensity measure catalogue with quality metrics                 |
-| `ground_motion_im_table_rotd100_flat.csv` | RotD100 filtered intensity measure catalogue with quality metrics               |
-| `ground_motion_im_table_EAS_flat.csv`     | EAS filtered intensity measure catalogue with quality metrics                   |
-| `ground_motion_im_table_geom_flat.csv`    | Geometric mean filtered intensity measure catalogue with quality metrics        |
+| `ground_motion_im_table_rotd50_flat.csv` | RotD50 filtered intensity measure catalogue with quality metrics |
+| `ground_motion_im_table_000_flat.csv` | 000 component filtered intensity measure catalogue |
+| `ground_motion_im_table_000_fas_flat.csv` | 000 component filtered FAS catalogue |
+| `ground_motion_im_table_090_flat.csv` | 090 component filtered intensity measure catalogue |
+| `ground_motion_im_table_090_fas_flat.csv` | 090 component filtered FAS catalogue |
+| `ground_motion_im_table_ver_flat.csv` | Vertical component filtered intensity measure catalogue |
+| `ground_motion_im_table_ver_fas_flat.csv` | Vertical component filtered FAS catalogue |
+| `ground_motion_im_table_geom_flat.csv` | Geometric mean filtered intensity measure catalogue |
+| `ground_motion_im_table_geom_fas_flat.csv` | Geometric mean filtered FAS catalogue |
+| `ground_motion_im_table_rotd0_flat.csv` | RotD0 filtered intensity measure catalogue |
+| `ground_motion_im_table_rotd100_flat.csv` | RotD100 filtered intensity measure catalogue |
+| `ground_motion_im_table_rotd0_orientation_flat.csv` | Rotation angle (degrees) of each filtered RotD0 IM |
+| `ground_motion_im_table_rotd100_orientation_flat.csv` | Rotation angle (degrees) of each filtered RotD100 IM |
+| `ground_motion_im_table_eas_fas_flat.csv` | EAS filtered FAS catalogue |
 | `earthquake_source_table.csv`             | Event source data for remaining records                                       |
 | `earthquake_source_geometry.csv`          | Fault geometry: strike, dip, rake, corner coordinates                         |
 | `site_table.csv`                          | Station metadata for sites with quality records                               |
+| `station_table.csv` | Station channel / location epochs for sites with quality records |
+| `multi_event_table.csv` | Multi-event STA/LTA score and sync event flag for quality records |
+| `station_extraction_table.csv` | Station extraction info for the quality event / station pairs |
 | `propagation_path_table.csv`              | Distance metrics for filtered record set                                      |
 | `phase_arrival_table.csv`                 | P and S-wave arrival times and probabilities from PhaseNet                    |
 | `fmax.csv`                                | Maximum frequency data for quality records                                    |

@@ -17,6 +17,51 @@ from qcore import cli
 app = typer.Typer(pretty_exceptions_enable=False)
 
 
+def get_gmc_errors(batch_dirs: list[Path]) -> pd.DataFrame:
+    """
+    Get all the GMC error files that had an issue during the execution
+
+    Parameters
+    ----------
+    batch_dirs : list[Path]
+        The GMC batch directories of the current run.
+
+    Returns
+    -------
+    pd.DataFrame
+        A dataframe containing the record_id and reason for each error.
+    """
+    error_records = []
+    for batch_dir in batch_dirs:
+        if not batch_dir.is_dir():
+            continue
+
+        for error_summary_dir in batch_dir.iterdir():
+            if not error_summary_dir.is_dir():
+                continue
+
+            for error_file in error_summary_dir.iterdir():
+                reason = error_file.stem
+                with open(error_file) as f:
+                    if "unknown" in reason:
+                        for line in f:
+                            if ".mseed" in line:
+                                record_id = line.split(",")[0].split(".")[0]
+                                error_records.append(
+                                    {"record_id": record_id, "reason": "unknown"}
+                                )
+                    else:
+                        # Skip header line
+                        next(f, None)
+                        for line in f:
+                            record_id = line.rstrip().split(".")[0]
+                            error_records.append(
+                                {"record_id": record_id, "reason": reason}
+                            )
+
+    return pd.DataFrame(error_records, columns=["record_id", "reason"])
+
+
 def process_batch(
     mseed_batch: list[Path],
     gmc_dir: Path,
@@ -28,6 +73,8 @@ def process_batch(
     gmc_predict_activate: str,
     phase_arrival_table_ffp: Path,
     prob_series_ffp: Path,
+    xml_dir: Path,
+    allow_empty: bool = False,
 ):
     """
     Process a single subfolder: extract features and run predictions.
@@ -54,6 +101,10 @@ def process_batch(
         The full file path to the phase arrival table
     prob_series_ffp : Path
         The full file path to the prob_series hdf5 file.
+    xml_dir : Path
+        The directory containing the stationxml files.
+    allow_empty : bool, optional
+        Whether to allow an empty run if records are not able to be processed.
 
     Raises
     ------
@@ -83,7 +134,7 @@ def process_batch(
             )
         else:
             # Activate gmc environment and extract features for the subfolder
-            features_command = f"python {gmc_scripts_path}/extract_features.py {gmc_dir} {waveform_dir} mseed --ko_matrices_dir {ko_matrices_dir} --record_list_ffp {batch_txt} --phase_arrival_table {phase_arrival_table_ffp} --prob_series {prob_series_ffp}"
+            features_command = f"python {gmc_scripts_path}/extract_features.py {gmc_dir} {waveform_dir} mseed --ko_matrices_dir {ko_matrices_dir} --record_list_ffp {batch_txt} --phase_arrival_table {phase_arrival_table_ffp} --prob_series {prob_series_ffp} --xml_dir {xml_dir}"
             shell_commands.run_command(
                 features_command, conda_sh, gmc_activate, log_file_path_features
             )
@@ -94,6 +145,29 @@ def process_batch(
                     f"Failed to extract features for Batch {batch_num}. Please check logs in this folder or try a re-run"
                 )
 
+            if allow_empty:
+                # Check the length of the features_comp csv file
+                features_file = gmc_dir / "features_comp_Z.csv"
+                if pd.read_csv(features_file).empty:
+                    print(
+                        f"Features file is empty for batch {batch_num}, allow empty is True so will create empty predictions file"
+                    )
+                    # Create an empty gmc_predicitons.csv file
+                    pd.DataFrame(
+                        columns=[
+                            "record_id",
+                            "score_mean",
+                            "score_std",
+                            "fmin_mean",
+                            "fmin_std",
+                            "multi_mean",
+                            "multi_std",
+                            "record",
+                            "component",
+                            "station",
+                            "event_id",
+                        ]
+                    ).to_csv(predictions_output, index=False)
         # Check if the gmc_predictions.csv file already exists
         if predictions_output.exists():
             print(f"Skipping Batch {batch_num} as gmc_predictions.csv already exists")
@@ -150,6 +224,10 @@ def run_gmc_processing(
         int,
         typer.Option(),
     ] = 1,
+    gmc_n_batches: Annotated[
+        int,
+        typer.Option(),
+    ] = None,
     waveform_dir: Annotated[
         Path,
         typer.Option(
@@ -168,6 +246,7 @@ def run_gmc_processing(
         Path,
         typer.Option(),
     ] = None,
+    allow_empty: Annotated[bool, typer.Option()] = False,
 ):
     """
     Run GMC processing for the NZGMDB pipeline.
@@ -191,12 +270,17 @@ def run_gmc_processing(
         Command to activate the GMC predict environment to run predictions.
     n_procs : int, optional
         Number of processes to use for multiprocessing (default is 1).
+    gmc_n_batches : int, optional
+        Number of batches to split the mseed files into for processing.
+        If None, it will be set to the number of processes (default is None).
     waveform_dir : Path, optional
         Directory containing all waveform files.
     output_dir : Path, optional
         Output directory for the GMC predictions.
     bypass_records_ffp : Path, optional
         The full file path to the bypass records file, which includes a custom fmin.
+    allow_empty : bool, optional
+        Whether to allow an empty run if records are not able to be processed (default is False).
     """
     # Obtain other paths
     gmc_dir = file_structure.get_gmc_dir(main_dir)
@@ -211,6 +295,9 @@ def run_gmc_processing(
         file_structure.get_flatfile_dir(main_dir) if output_dir is None else output_dir
     )
     final_predictions_output = output_dir / file_structure.FlatfileNames.GMC_PREDICTIONS
+    gmc_errors_output = (
+        output_dir / file_structure.SkippedRecordFilenames.GMC_SKIPPED_RECORDS
+    )
 
     # Get the phase arrival table
     flatfile_dir = file_structure.get_flatfile_dir(main_dir)
@@ -219,14 +306,16 @@ def run_gmc_processing(
     )
     prob_series_ffp = flatfile_dir / file_structure.PreFlatfileNames.PROB_SERIES
 
-    # Get all the mseed files
-    mseed_files = list(waveform_dir.rglob("*.mseed"))
+    # Get all the mseed files (sorted so the batches are the same on a re-run)
+    mseed_files = sorted(waveform_dir.rglob("*.mseed"))
 
-    # Ensure that n_procs is equal too or less than the number of mseed files
+    # Ensure that n_procs and n_batches is equal too or less than the number of mseed files
     n_procs = min(n_procs, len(mseed_files))
+    n_batches = gmc_n_batches or n_procs
+    n_batches = min(n_batches, len(mseed_files))
 
-    # Split them into even batches based on number of mseeds and n_procs
-    mseed_batches = np.array_split(mseed_files, n_procs)
+    # Split them into even batches based on number of mseeds and n_batches
+    mseed_batches = np.array_split(mseed_files, n_batches)
 
     # Create a partial function with common arguments pre-filled
     process_partial = functools.partial(
@@ -239,21 +328,32 @@ def run_gmc_processing(
         gmc_predict_activate=gmc_predict_activate,
         phase_arrival_table_ffp=phase_arrival_table_ffp,
         prob_series_ffp=prob_series_ffp,
+        xml_dir=file_structure.get_stationxml_dir(main_dir),
+        allow_empty=allow_empty,
     )
 
-    # Use multiprocessing with starmap and the partial function
-    with multiprocessing.Pool(n_procs) as p:
-        p.starmap(
-            process_partial,
-            [
-                (batch, (gmc_dir / f"batch_{idx}"))
-                for idx, batch in enumerate(mseed_batches)
-            ],
-        )
+    batch_dirs = [gmc_dir / f"batch_{idx}" for idx in range(len(mseed_batches))]
 
-    # For each subfolder combine the gmc_predictions.csv into a single file
+    pending_jobs = []
+    for idx, (batch, batch_dir) in enumerate(zip(mseed_batches, batch_dirs)):
+        predictions_output = batch_dir / file_structure.FlatfileNames.GMC_PREDICTIONS
+
+        if predictions_output.exists():
+            print(f"Skipping Batch {idx} (found existing gmc_predictions.csv)")
+            continue
+
+        pending_jobs.append((list(batch), batch_dir))
+
+    if not pending_jobs:
+        print("All batches already have gmc_predictions.csv; nothing to run.")
+    else:
+        # Use multiprocessing with starmap and the partial function (pending only)
+        with multiprocessing.get_context("forkserver").Pool(n_procs) as p:
+            p.starmap(process_partial, pending_jobs)
+
+    # Combine only this run's batches, so batches from a run with a different gmc_n_batches are not mixed in
     dfs = []
-    for gmc_subfolder in gmc_dir.iterdir():
+    for gmc_subfolder in batch_dirs:
         predictions_output = (
             gmc_subfolder / file_structure.FlatfileNames.GMC_PREDICTIONS
         )
@@ -266,12 +366,25 @@ def run_gmc_processing(
             )
     combined_df = pd.concat(dfs)
 
+    # Get the gmc errors
+    gmc_errors_df = get_gmc_errors(batch_dirs)
+
     # Check if the bypass records file exists
     if bypass_records_ffp is not None:
         bypass_df = pd.read_csv(bypass_records_ffp)
         # Merge in the bypass fmin values
         combined_df = combined_df.merge(
-            bypass_df[["record_id", "fmin_000", "fmin_090", "fmin_ver", "score_000", "score_090", "score_ver"]],
+            bypass_df[
+                [
+                    "record_id",
+                    "fmin_000",
+                    "fmin_090",
+                    "fmin_ver",
+                    "score_000",
+                    "score_090",
+                    "score_ver",
+                ]
+            ],
             left_on="record",
             right_on="record_id",
             how="left",
@@ -304,10 +417,19 @@ def run_gmc_processing(
 
         # Remove the bypass columns
         combined_df = combined_df.drop(
-            columns=["fmin_000", "fmin_090", "fmin_ver", "record_id_bypass", "score_000", "score_090", "score_ver"]
+            columns=[
+                "fmin_000",
+                "fmin_090",
+                "fmin_ver",
+                "record_id_bypass",
+                "score_000",
+                "score_090",
+                "score_ver",
+            ]
         )
 
     combined_df.to_csv(final_predictions_output, index=False)
+    gmc_errors_df.to_csv(gmc_errors_output, index=False)
 
 
 if __name__ == "__main__":

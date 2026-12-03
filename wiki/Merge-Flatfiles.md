@@ -1,6 +1,6 @@
 # 🔗 Merge Flatfiles
 
-This step in the NZGMDB pipeline consolidates all individual flatfiles into final component-specific datasets while ensuring data consistency and removing filtered entries. **This critical step transforms the comprehensive intensity measure catalogue into organised, analysis-ready flatfiles** that separate results by motion component and integrate metadata from earthquake source, site, and propagation tables.
+This step in the NZGMDB pipeline consolidates all individual flatfiles into final component-specific datasets while ensuring data consistency and removing filtered entries. **This critical step transforms the batched IM results from IM Calculation into organised, analysis-ready flatfiles** that separate results by motion component and integrate metadata from earthquake source, site, and propagation tables.
 
 ---
 
@@ -26,9 +26,9 @@ python -m nzgmdb.scripts.run_nzgmdb merge-flat-files nzgmdb_output/
 ## 📋 Prerequisites
 
 The Merge Flatfiles step requires the following inputs from previous pipeline steps:
-- **[Calculate Aftershocks](Calculate-Aftershocks.md)** - Generates the earthquake source table with aftershock classifications
+- **[Merge Aftershocks](Merge-Aftershocks.md)** - Generates the earthquake source table with aftershock classifications
 - **[Calculate Distances](Calculate-Distances.md)** - Provides the distance calculations and the geometry table containing rupture polygons
-- **[Merge IM Results](Merge-IM-Results.md)** - Generates the ground_motion_im_catalogue.csv file
+- **[IM Calculation](IM-Calculation.md)** - Generates the batched IM parquet datasets in `flatfiles/im_merge_batch_dir/`
 
 ---
 
@@ -41,14 +41,14 @@ The Merge Flatfiles step performs **four main consolidation functions**:
 Ensures that only events and records that successfully passed all pipeline filtering steps are included in the final flatfiles:
 
 **Quality Assurance:**
-- Cross-references records in the ground_motion_im_catalogue with all supporting metadata tables
+- Cross-references the records in the IM batches with all supporting metadata tables
 - Removes events that lack complete intensity measure data
 - Validates that all records have corresponding site, source, and propagation information
 - Documents missing sites in a separate output file for quality tracking
 
 ### 🔹 2. Component Separation
 
-Splits the comprehensive ground_motion_im_catalogue into component-specific tables:
+Reads each `im_merge_<component>` parquet dataset into its own component-specific table:
 
 **Component Organisation:**
 - **000**: North-South horizontal component
@@ -57,6 +57,7 @@ Splits the comprehensive ground_motion_im_catalogue into component-specific tabl
 - **rotd0**: Minimum rotated horizontal component
 - **rotd50**: Median rotated horizontal component
 - **rotd100**: Maximum rotated horizontal component
+- **rotd0_orientation / rotd100_orientation**: Rotation angle (degrees) of each RotD0 / RotD100 IM
 - **EAS**: Effective Amplitude Spectrum (for FAS calculations)
 - **geom**: Geometric mean horizontal component
 
@@ -73,7 +74,7 @@ Creates comprehensive "flat" versions that merge intensity measure data with sup
 
 ### 🔹 4. Location Code Integration
 
-Enhances station metadata by merging location codes from GeoNet to analyse ground level recorders when we have many of the same station-event pairings with multiple location codes:
+Enhances station metadata by merging location codes from GeoNet and the FDSN Client inventory to analyse ground level recorders when we have many of the same station-event pairings with multiple location codes:
 
 **Location Addition:**
 - Adds the locations specific elevation adjustment from the site locations recorded elevation
@@ -91,20 +92,28 @@ Enhances station metadata by merging location codes from GeoNet to analyse groun
 | `station_magnitude_table.csv` | Station-specific magnitude calculations per event-channel pair |
 | `phase_arrival_table.csv` | P and S-wave arrival times and probabilities from PhaseNet |
 | `site_table.csv` | Site characteristics: Vs30, basin depths, coordinates, site classification |
+| `station_table.csv` | Station channel / location epochs: coordinates, loc_elev, start and end times |
+| `multi_event_table.csv` | Multi-event STA/LTA score and sync event flag per record |
 | `propagation_path_table.csv` | Distance metrics: rrup, rjb, rx, ry for each station-event pair |
 
 ### 🔹 Component-Specific Intensity Measure Flat Tables
 
 | File | Description |
 |------|-------------|
-| `ground_motion_im_table_000_flat.csv` | 000 component IMs + complete metadata integration |
-| `ground_motion_im_table_090_flat.csv` | 090 component IMs + complete metadata integration |
-| `ground_motion_im_table_ver_flat.csv` | Vertical component IMs + complete metadata integration |
-| `ground_motion_im_table_rotd0_flat.csv` | RotD0 IMs + complete metadata integration |
-| `ground_motion_im_table_rotd50_flat.csv` | RotD50 IMs + complete metadata integration |
-| `ground_motion_im_table_rotd100_flat.csv` | RotD100 IMs + complete metadata integration |
-| `ground_motion_im_table_EAS_flat.csv` | EAS IMs + complete metadata integration |
-| `ground_motion_im_table_geom_flat.csv` | Geometric mean IMs + complete metadata integration |
+| `ground_motion_im_table_000_flat.parquet` | 000 component IMs + complete metadata integration |
+| `ground_motion_im_table_000_fas_flat.parquet` | 000 component FAS + complete metadata integration |
+| `ground_motion_im_table_090_flat.parquet` | 090 component IMs + complete metadata integration |
+| `ground_motion_im_table_090_fas_flat.parquet` | 090 component FAS + complete metadata integration |
+| `ground_motion_im_table_ver_flat.parquet` | Vertical component IMs + complete metadata integration |
+| `ground_motion_im_table_ver_fas_flat.parquet` | Vertical component FAS + complete metadata integration |
+| `ground_motion_im_table_geom_flat.parquet` | Geometric mean IMs + complete metadata integration |
+| `ground_motion_im_table_geom_fas_flat.parquet` | Geometric mean FAS + complete metadata integration |
+| `ground_motion_im_table_rotd0_flat.parquet` | RotD0 IMs + complete metadata integration |
+| `ground_motion_im_table_rotd50_flat.parquet` | RotD50 IMs + complete metadata integration |
+| `ground_motion_im_table_rotd100_flat.parquet` | RotD100 IMs + complete metadata integration |
+| `ground_motion_im_table_rotd0_orientation_flat.parquet` | Rotation angle (degrees) of each RotD0 IM + complete metadata integration |
+| `ground_motion_im_table_rotd100_orientation_flat.parquet` | Rotation angle (degrees) of each RotD100 IM + complete metadata integration |
+| `ground_motion_im_table_eas_fas_flat.parquet` | EAS + complete metadata integration |
 
 ### 🔹 Quality Control Outputs
 
@@ -177,6 +186,7 @@ Only includes the columns where appropriate IMs were calculated for the componen
 **Time-Domain IMs:**
 - `PGA` - Peak Ground Acceleration (g)
 - `PGV` - Peak Ground Velocity (cm/s)
+- `PGD` - Peak Ground Displacement (cm)
 - `CAV` - Cumulative Absolute Velocity (g·s)
 - `CAV5` - CAV with 5 cm/s² threshold (g·s)
 - `AI` - Arias Intensity (m/s)
@@ -199,6 +209,6 @@ Only includes the columns where appropriate IMs were calculated for the componen
 
 ## 🔗 Related Steps
 
-- **Previous**: [Calculate Aftershocks](Calculate-Aftershocks.md) - Generates earthquake source table with aftershock classifications
+- **Previous**: [Merge Aftershocks](Merge-Aftershocks.md) - Generates earthquake source table with aftershock classifications
 - **Next**: [Quality DB](Quality-DB.md) - Applies final filtering and creates delivery-ready quality database
 - **Related**: [IM-Calculation](IM-Calculation.md) - Details the intensity measure calculations and which IM's are computed per component

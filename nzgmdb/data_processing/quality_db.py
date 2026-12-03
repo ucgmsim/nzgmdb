@@ -7,9 +7,11 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 
+from nzgmdb.data_processing import merge_flatfiles
 from nzgmdb.management import config as cfg
 from nzgmdb.management import file_structure
-from nzgmdb.management.file_structure import FlatfileNames
+from nzgmdb.management.data_registry import NZGMDB_DATA
+from oq_wrapper import constants, wrapper
 
 
 def filter_flatfiles_on_catalouge(
@@ -18,6 +20,7 @@ def filter_flatfiles_on_catalouge(
     """
     Filter the flatfiles based on the records in the rotd50_flat dataframe.
     Ensures that the flatfiles are only for the records that are in the rotd50_flat dataframe.
+    The filtered flatfiles are always saved as CSV.
 
     Parameters
     ----------
@@ -29,36 +32,47 @@ def filter_flatfiles_on_catalouge(
         The dataframe containing the records to filter on
     """
     file_to_filter = [
-        FlatfileNames.EARTHQUAKE_SOURCE_TABLE,
-        FlatfileNames.EARTHQUAKE_SOURCE_GEOMETRY,
-        FlatfileNames.FMAX,
-        FlatfileNames.STATION_MAGNITUDE_TABLE,
-        FlatfileNames.SITE_TABLE,
-        FlatfileNames.PHASE_ARRIVAL_TABLE,
-        FlatfileNames.PROPAGATION_TABLE,
-        FlatfileNames.GMC_PREDICTIONS,
-        FlatfileNames.SNR_METADATA,
-        FlatfileNames.GROUND_MOTION_IM_000_FLAT,
-        FlatfileNames.GROUND_MOTION_IM_090_FLAT,
-        FlatfileNames.GROUND_MOTION_IM_VER_FLAT,
-        FlatfileNames.GROUND_MOTION_IM_ROTD0_FLAT,
-        FlatfileNames.GROUND_MOTION_IM_ROTD100_FLAT,
-        FlatfileNames.GROUND_MOTION_IM_GEOM_FLAT,
-        FlatfileNames.GROUND_MOTION_IM_EAS_FLAT,
+        file_structure.FlatfileNames.EARTHQUAKE_SOURCE_TABLE,
+        file_structure.FlatfileNames.EARTHQUAKE_SOURCE_GEOMETRY,
+        file_structure.FlatfileNames.FMAX,
+        file_structure.FlatfileNames.STATION_MAGNITUDE_TABLE,
+        file_structure.FlatfileNames.STATION_EXTRACTION_TABLE,
+        file_structure.FlatfileNames.MULTI_EVENT_TABLE,
+        file_structure.FlatfileNames.SITE_TABLE,
+        file_structure.FlatfileNames.STATION_TABLE,
+        file_structure.FlatfileNames.PHASE_ARRIVAL_TABLE,
+        file_structure.FlatfileNames.PROPAGATION_TABLE,
+        file_structure.FlatfileNames.GMC_PREDICTIONS,
+        file_structure.FlatfileNames.SNR_METADATA,
+        file_structure.FlatfileNames.GROUND_MOTION_IM_000_FLAT,
+        file_structure.FlatfileNames.GROUND_MOTION_IM_000_FAS_FLAT,
+        file_structure.FlatfileNames.GROUND_MOTION_IM_090_FLAT,
+        file_structure.FlatfileNames.GROUND_MOTION_IM_090_FAS_FLAT,
+        file_structure.FlatfileNames.GROUND_MOTION_IM_VER_FLAT,
+        file_structure.FlatfileNames.GROUND_MOTION_IM_VER_FAS_FLAT,
+        file_structure.FlatfileNames.GROUND_MOTION_IM_ROTD0_FLAT,
+        file_structure.FlatfileNames.GROUND_MOTION_IM_ROTD100_FLAT,
+        file_structure.FlatfileNames.GROUND_MOTION_IM_ROTD0_ORIENTATION_FLAT,
+        file_structure.FlatfileNames.GROUND_MOTION_IM_ROTD100_ORIENTATION_FLAT,
+        file_structure.FlatfileNames.GROUND_MOTION_IM_GEOM_FLAT,
+        file_structure.FlatfileNames.GROUND_MOTION_IM_GEOM_FAS_FLAT,
+        file_structure.FlatfileNames.GROUND_MOTION_IM_EAS_FAS_FLAT,
     ]
 
     for file in file_to_filter:
+        # Not every run makes every flatfile (e.g. no FAS in real-time runs)
+        if not (flatfile_dir / file).exists():
+            print(f"Skipping {file}, it does not exist")
+            continue
         # Load the new file and filter based on record_id
-        df = pd.read_csv(flatfile_dir / file, dtype={"evid": str})
+        df = merge_flatfiles.read_flatfile(flatfile_dir / file)
         if file in [
-            FlatfileNames.EARTHQUAKE_SOURCE_TABLE,
-            FlatfileNames.EARTHQUAKE_SOURCE_GEOMETRY,
+            file_structure.FlatfileNames.EARTHQUAKE_SOURCE_TABLE,
+            file_structure.FlatfileNames.EARTHQUAKE_SOURCE_GEOMETRY,
         ]:
             # filter by evid
             df_filtered = df[df["evid"].isin(rotd50_flat["evid"])]
-        elif file == FlatfileNames.STATION_MAGNITUDE_TABLE:
-            # Ensure loc is str
-            df["loc"] = df["loc"].astype(str)
+        elif file == file_structure.FlatfileNames.STATION_MAGNITUDE_TABLE:
             # Make the record_id column
             df["record_id"] = (
                 df["evid"]
@@ -72,24 +86,68 @@ def filter_flatfiles_on_catalouge(
             df_filtered = df[df["record_id"].isin(rotd50_flat["record_id"])]
             # remove the record_id column
             df_filtered = df_filtered.drop(columns=["record_id"])
-        elif file == FlatfileNames.SITE_TABLE:
+        elif file == file_structure.FlatfileNames.SITE_TABLE:
             df_filtered = df[df["sta"].isin(rotd50_flat["sta"])]
-        elif file == FlatfileNames.PROPAGATION_TABLE:
+        elif file == file_structure.FlatfileNames.STATION_TABLE:
+            # Keep only the sta, chan and loc combinations used by the records
+            record_parts = rotd50_flat["record_id"].str.split("_", n=3, expand=True)
+            used_channels = pd.MultiIndex.from_arrays(
+                [record_parts[1], record_parts[2], record_parts[3]]
+            )
+            station_channels = pd.MultiIndex.from_frame(df[["sta", "chan", "loc"]])
+            df_filtered = df[station_channels.isin(used_channels)]
+        elif file in [
+            file_structure.FlatfileNames.PROPAGATION_TABLE,
+            file_structure.FlatfileNames.STATION_EXTRACTION_TABLE,
+        ]:
             # Make the evid_sta column
             df["evid_sta"] = df["evid"] + "_" + df["sta"]
-            # Assert the same length of unique values
-            assert len(df["evid_sta"].unique()) == len(df)
+            # The propagation table has one row per evid_sta, the station extraction
+            # table can have several (one per provider / network)
+            if file == file_structure.FlatfileNames.PROPAGATION_TABLE:
+                assert df["evid_sta"].is_unique
             # Create the rodtd50 evid_sta
             rotd50_flat["evid_sta"] = rotd50_flat["evid"] + "_" + rotd50_flat["sta"]
             df_filtered = df[df["evid_sta"].isin(rotd50_flat["evid_sta"])]
             # remove the evid_sta column
             df_filtered = df_filtered.drop(columns=["evid_sta"])
             rotd50_flat = rotd50_flat.drop(columns=["evid_sta"])
-        elif file == FlatfileNames.GMC_PREDICTIONS:
+        elif file == file_structure.FlatfileNames.GMC_PREDICTIONS:
             df_filtered = df[df["record"].isin(rotd50_flat["record_id"])]
         else:
             df_filtered = df[df["record_id"].isin(rotd50_flat["record_id"])]
-        df_filtered.to_csv(final_output / file, index=False)
+        # The quality database is always saved as CSV
+        df_filtered.to_csv((final_output / file).with_suffix(".csv"), index=False)
+
+
+def filter_mag(catalogue: pd.DataFrame, mag_min: float):
+    """
+    Filter the catalogue based on the minimum magnitude.
+
+    Parameters
+    ----------
+    catalogue : pd.DataFrame
+        The catalogue dataframe to filter
+    mag_min : float
+        The minimum magnitude to filter on
+
+    Returns
+    -------
+    pd.DataFrame
+        The skipped records
+    """
+    # Find records that have too low of a magnitude value
+    mag_min_filter = catalogue[catalogue["mag"] < mag_min]
+
+    # Create the skipped_records dataframe from mag_min_filter
+    skipped_records = pd.DataFrame(
+        {
+            "record_id": mag_min_filter["record_id"],
+            "reason": f"Magnitude is less than {mag_min}",
+        }
+    )
+
+    return skipped_records
 
 
 def filter_has_score_mean(catalogue: pd.DataFrame, bypass_records: np.ndarray = None):
@@ -106,9 +164,7 @@ def filter_has_score_mean(catalogue: pd.DataFrame, bypass_records: np.ndarray = 
     Returns
     -------
     pd.DataFrame
-        The filtered catalogue
-    pd.DataFrame
-        The skipped records
+        The skipped records to filter out of the catalogue
     """
     # Find records that do not have a score value (is same across all components)
     has_score_filter = catalogue[catalogue["score_X"].isna()]
@@ -127,10 +183,7 @@ def filter_has_score_mean(catalogue: pd.DataFrame, bypass_records: np.ndarray = 
         }
     )
 
-    # Filter out the has_score records out of the catalogue
-    catalogue = catalogue[~catalogue["record_id"].isin(has_score_filter["record_id"])]
-
-    return catalogue, skipped_records
+    return skipped_records
 
 
 def filter_score_mean(
@@ -157,9 +210,7 @@ def filter_score_mean(
     Returns
     -------
     pd.DataFrame
-        The filtered catalogue
-    pd.DataFrame
-        The skipped records
+        The skipped records to filter out of the catalogue
     """
     # Find records that have too low of a score_X or score_Y value (or score_Z if include_z)
     score_min_filter = catalogue[
@@ -186,71 +237,52 @@ def filter_score_mean(
         }
     )
 
-    # Filter out the score_min records out of the catalogue
-    catalogue = catalogue[~catalogue["record_id"].isin(score_min_filter["record_id"])]
-
-    return catalogue, skipped_records
+    return skipped_records
 
 
-def filter_multi_mean(
+def filter_multi_event(
     catalogue: pd.DataFrame,
-    multi_max: float,
+    score_min: float,
     bypass_records: np.ndarray = None,
-    include_z: bool = False,
 ):
     """
-    Filter the catalogue based on the multi_mean value
-    Only looks at X and Y components by default, can include Z.
+    Filter the catalogue based on the multi-event STA/LTA and sync event check.
 
     Parameters
     ----------
     catalogue : pd.DataFrame
         The catalogue dataframe to filter
-    multi_max : float
-        The maximum multi_mean value to filter on
+    score_min : float
+        The minimum stalta_score value to filter on
     bypass_records : np.ndarray, optional
         The records to bypass the quality checks
-    include_z : bool, optional
-        Whether to include the Z component, by default False
 
     Returns
     -------
     pd.DataFrame
-        The filtered catalogue
-    pd.DataFrame
-        The skipped records
+        The skipped records to filter out of the catalogue
     """
-    # Find records that have too high of a multi_X or multi_Y or multi_Z value
-    multi_max_filter = catalogue[
-        (
-            (catalogue["multi_X"] > multi_max)
-            | (catalogue["multi_Y"] > multi_max)
-            | (catalogue["multi_Z"] > multi_max)
-            if include_z
-            else (
-                (catalogue["multi_X"] > multi_max) | (catalogue["multi_Y"] > multi_max)
-            )
-        )
+    # Find records that have been flagged as multi-event
+    multi_event_filter = catalogue[
+        (catalogue["stalta_score"] >= score_min)
+        | (catalogue["sync_event"].astype(bool))
     ]
 
     # Remove the bypass records if they exist
     if bypass_records is not None:
-        multi_max_filter = multi_max_filter[
-            ~multi_max_filter["record_id"].isin(bypass_records)
+        multi_event_filter = multi_event_filter[
+            ~multi_event_filter["record_id"].isin(bypass_records)
         ]
 
-    # Create the skipped_records dataframe from multi_max_filter
+    # Create the skipped_records dataframe from multi_event_filter
     skipped_records = pd.DataFrame(
         {
-            "record_id": multi_max_filter["record_id"],
-            "reason": f"Multi mean is greater than {multi_max}",
+            "record_id": multi_event_filter["record_id"],
+            "reason": "Failed multi-event check",
         }
     )
 
-    # Filter out the multi_max records out of the catalogue
-    catalogue = catalogue[~catalogue["record_id"].isin(multi_max_filter["record_id"])]
-
-    return catalogue, skipped_records
+    return skipped_records
 
 
 def filter_fmax(
@@ -272,9 +304,7 @@ def filter_fmax(
     Returns
     -------
     pd.DataFrame
-        The filtered catalogue
-    pd.DataFrame
-        The skipped records
+        The skipped records to filter out of the catalogue
     """
     # Find fmax_min
     catalogue.loc[:, "fmax_min"] = catalogue[["fmax_X", "fmax_Y"]].apply(min, axis=1)
@@ -296,13 +326,7 @@ def filter_fmax(
         }
     )
 
-    # Filter out the fmax_min records out of the catalogue
-    catalogue = catalogue[~catalogue["record_id"].isin(fmax_min_filter["record_id"])]
-
-    # Remove the fmax_min column
-    catalogue = catalogue.drop(columns=["fmax_min"])
-
-    return catalogue, skipped_records
+    return skipped_records
 
 
 def filter_fmin(
@@ -324,9 +348,7 @@ def filter_fmin(
     Returns
     -------
     pd.DataFrame
-        The filtered catalogue
-    pd.DataFrame
-        The skipped records
+        The skipped records to filter out of the catalogue
     """
     # Find records that have too high of a fmin_max value
     fmin_max_filter = catalogue[catalogue[["fmin_X", "fmin_Y"]].max(axis=1) > fmin_max]
@@ -345,10 +367,7 @@ def filter_fmin(
         }
     )
 
-    # Filter out the fmin_max records out of the catalogue
-    catalogue = catalogue[~catalogue["record_id"].isin(fmin_max_filter["record_id"])]
-
-    return catalogue, skipped_records
+    return skipped_records
 
 
 def filter_missing_sta_info(
@@ -367,9 +386,7 @@ def filter_missing_sta_info(
     Returns
     -------
     pd.DataFrame
-        The filtered catalogue
-    pd.DataFrame
-        The skipped records
+        The skipped records to filter out of the catalogue
     """
     # Find records that are missing station information
     missing_sta_filter = catalogue[catalogue["Vs30"].isna()]
@@ -388,10 +405,7 @@ def filter_missing_sta_info(
         }
     )
 
-    # Filter out the missing_sta records out of the catalogue
-    catalogue = catalogue[~catalogue["record_id"].isin(missing_sta_filter["record_id"])]
-
-    return catalogue, skipped_records
+    return skipped_records
 
 
 def filter_ground_level_locations(
@@ -411,9 +425,7 @@ def filter_ground_level_locations(
     Returns
     -------
     pd.DataFrame
-        The filtered catalogue
-    pd.DataFrame
-        The skipped records
+        The skipped records to filter out of the catalogue
     """
     # Filter records that are not ground level
     ground_level_filter = catalogue[~catalogue["is_ground_level"]]
@@ -432,16 +444,10 @@ def filter_ground_level_locations(
         }
     )
 
-    # Filter out the non ground_level records out of the catalogue
-    catalogue = catalogue[
-        ~catalogue["record_id"].isin(ground_level_filter["record_id"])
-    ]
-
-    return catalogue, skipped_records
+    return skipped_records
 
 
 def apply_clipNet_filter(
-    catalogue: pd.DataFrame,
     clipped_records_ffp: Path,
     bypass_records: np.ndarray = None,
 ):
@@ -451,25 +457,24 @@ def apply_clipNet_filter(
 
     Parameters
     ----------
-    catalogue : pd.DataFrame
-        The catalogue dataframe to filter
     clipped_records_ffp : Path
-        The file path to the clipped records (created during the GeoNet processing)
+        The file path to the clipped records (created during the Waveform Extraction processing)
     bypass_records : np.ndarray, optional
         The records to bypass the quality
 
     Returns
     -------
     pd.DataFrame
-        The filtered catalogue
-    pd.DataFrame
-        The skipped records
+        The skipped records to filter out of the catalogue
     """
     # Read the clipped records
     try:
         clipped_records = pd.read_csv(clipped_records_ffp)
     except pd.errors.EmptyDataError:
-        return catalogue, pd.DataFrame(columns=["record_id", "reason"])
+        return pd.DataFrame(columns=["record_id", "reason"])
+
+    # Filter the clipped records to the reason of "Clipped"
+    clipped_records = clipped_records[clipped_records["reason"] == "Clipped"]
 
     # Remove the bypass records if they exist
     if bypass_records is not None:
@@ -485,10 +490,274 @@ def apply_clipNet_filter(
         }
     )
 
-    # Filter out the clipped records out of the catalogue
-    catalogue = catalogue[~catalogue["record_id"].isin(clipped_records["record_id"])]
+    return skipped_records
 
-    return catalogue, skipped_records
+
+def apply_jerk_filter(
+    clipped_records_ffp: Path,
+    bypass_records: np.ndarray = None,
+):
+    """
+    Apply the Jerk filter from ClipNet to the catalogue
+    Removes the Jerk records from the catalogue and creates a skipped records dataframe
+
+    Parameters
+    ----------
+    clipped_records_ffp : Path
+        The file path to the clipped records (created during the Waveform Extraction processing)
+    bypass_records : np.ndarray, optional
+        The records to bypass the quality
+
+    Returns
+    -------
+    pd.DataFrame
+        The skipped records to filter out of the catalogue
+    """
+    # Read the clipped records
+    try:
+        clipped_records = pd.read_csv(clipped_records_ffp)
+    except pd.errors.EmptyDataError:
+        return pd.DataFrame(columns=["record_id", "reason"])
+
+    # Filter the clipped records to the reason of "Jerk"
+    clipped_records = clipped_records[clipped_records["reason"] == "Jerk"]
+
+    # Remove the bypass records if they exist
+    if bypass_records is not None:
+        clipped_records = clipped_records[
+            ~clipped_records["record_id"].isin(bypass_records)
+        ]
+
+    # Create the skipped_records dataframe from clipped_records
+    skipped_records = pd.DataFrame(
+        {
+            "record_id": clipped_records["record_id"],
+            "reason": "ClipNet Jerk detected",
+        }
+    )
+
+    return skipped_records
+
+
+def filter_troublesome_sensitivity(
+    catalogue: pd.DataFrame, bypass_records: np.ndarray = None
+):
+    """
+    Filter the catalogue by removing records that are known to be troublesome for sensitivity analysis.
+
+    This function removes records that have been identified as problematic for sensitivity analysis,
+    such as those with incorrect values assigned during first deployment of broadband instruments.
+
+    Parameters
+    ----------
+    catalogue : pd.DataFrame
+        The catalogue dataframe to filter
+    bypass_records : np.ndarray, optional
+        The records to bypass the quality checks
+
+    Returns
+    -------
+    pd.DataFrame
+        The skipped records to filter out of the catalogue
+    """
+    # Load the sensitivity ignore file from the data registry
+    sensitivity_ignore = pd.read_csv(NZGMDB_DATA.fetch("sensitivity_ignore.csv"))
+
+    # Ensure datetime columns are in datetime format
+    catalogue["datetime"] = pd.to_datetime(catalogue["datetime"], format="ISO8601")
+    sensitivity_ignore["start_date"] = pd.to_datetime(sensitivity_ignore["start_date"])
+    sensitivity_ignore["end_date"] = pd.to_datetime(sensitivity_ignore["end_date"])
+
+    # Ensure the dtypes are correct for merging
+    for col in ["sta", "chan", "loc"]:
+        catalogue[col] = catalogue[col].astype(str)
+        sensitivity_ignore[col] = sensitivity_ignore[col].astype(str)
+
+    # Merge on sta, chan, loc to find records that have the same sta chan and loc
+    # as the sensitivity ignore records
+    merged = pd.merge(
+        catalogue,
+        sensitivity_ignore,
+        on=["sta", "chan", "loc"],
+        how="inner",
+        suffixes=("", "_ignore"),
+    )
+
+    # Filter where catalogue datetime is within the ignore period
+    sensitivity_filter = merged[
+        (merged["datetime"] >= merged["start_date"])
+        & (merged["datetime"] <= merged["end_date"])
+    ]
+
+    # Remove the bypass records if they exist
+    if bypass_records is not None:
+        sensitivity_filter = sensitivity_filter[
+            ~sensitivity_filter["record_id"].isin(bypass_records)
+        ]
+
+    # Create the skipped_records dataframe from sensitivity_filter
+    skipped_records = pd.DataFrame(
+        {
+            "record_id": sensitivity_filter["record_id"],
+            "reason": "Troublesome sensitivity record",
+        }
+    )
+
+    return skipped_records
+
+
+def filter_empirical_predictions(
+    catalogue: pd.DataFrame,
+    bypass_records: np.ndarray | None = None,
+    mean_residual_threshold: float | None = None,
+    max_residual_threshold: float | None = None,
+):
+    """
+    This function checks the difference in empirical estimated values and the results from
+    the catalogue. If the difference exceeds certain thresholds, the record is skipped.
+    Note: the empirical predictions are based on the Atkinson 2022 model [0] for subduction interface and slab,
+    and crustal for any other tectonic type.
+
+    Parameters
+    ----------
+    catalogue : pd.DataFrame
+        The catalogue dataframe to filter
+    bypass_records : np.ndarray, optional
+        The records to bypass the quality checks
+    mean_residual_threshold : float, optional
+        The threshold for the mean residual difference, by default grabs from the config
+    max_residual_threshold : float, optional
+        The threshold for the max residual difference, by default grabs from the config
+
+    Returns
+    -------
+    pd.DataFrame
+        The skipped records to filter out of the catalogue
+
+    References
+     ----------
+    [0] Atkinson GM. 2022. Backbone ground-motion models for crustal,
+        interface and slab earthquakes in New Zealand. Lower Hutt (NZ):
+        GNS Science. 61 p. (GNS Science report; 2022/11).
+        doi:10.21420/QMJ6-P189.
+    """
+    # Extract the periods from the catalogue 0.01 -> 10.0
+    psa_cols = [col for col in catalogue.columns if col.startswith("pSA")]
+    # Extract numeric values and filter between 0.01 and 10.0
+    psa_periods = [
+        float(col.split("_")[1])
+        for col in psa_cols
+        if 0.01 <= float(col.split("_")[1]) <= 10.0
+    ]
+    # Get the filtered column names for comparison
+    psa_cols_filtered = [f"pSA_{num}" for num in psa_periods]
+
+    # Split the catalogue into different tectonic types
+    interface_catalogue = catalogue[catalogue["tect_class"] == "Interface"]
+    slab_catalogue = catalogue[catalogue["tect_class"] == "Slab"]
+    # Classify any other tectonic types as crustal
+    crustal_catalogue = catalogue[~catalogue["tect_class"].isin(["Interface", "Slab"])]
+
+    # For each tectonic type, run the empirical predictions
+    to_run = {
+        constants.TectType.SUBDUCTION_INTERFACE: interface_catalogue,
+        constants.TectType.SUBDUCTION_SLAB: slab_catalogue,
+        constants.TectType.ACTIVE_SHALLOW: crustal_catalogue,
+    }
+
+    im_emp = []
+
+    for tect_type, tect_catalogue in to_run.items():
+        # Grab the Empirical predictions from the catalogue, based on Atkinson 2022
+        input_df = pd.DataFrame(
+            {
+                "mag": tect_catalogue["mag"],
+                "rrup": tect_catalogue["r_rup"],
+                "vs30": tect_catalogue["Vs30"],
+                "z1pt0": tect_catalogue["Z1.0"] / 1000,  # Convert to km
+                "backarc": [False] * len(tect_catalogue),
+            }
+        )
+        result_df = wrapper.run_gmm(
+            constants.GMM.A_22,
+            tect_type,
+            input_df,
+            "pSA",
+            periods=psa_periods,
+        )
+
+        # Extract all results that have _mean at the end of the column name and rename them to remove the _mean
+        im_emp_tect_type = result_df.filter(like="_mean").rename(
+            columns=lambda x: x.replace("_mean", "")
+        )
+
+        # Add the record_id to the empirical predictions
+        im_emp_tect_type["record_id"] = tect_catalogue["record_id"].values
+
+        # Append the empirical predictions to the list
+        im_emp.append(im_emp_tect_type)
+
+    # Concatenate the empirical predictions for all tectonic types
+    im_emp = pd.concat(im_emp, ignore_index=True)
+
+    # Order by record_id in the im_emp to match the order of catalogue
+    im_emp = im_emp.set_index("record_id").loc[catalogue["record_id"]].reset_index()
+
+    # Compute the log-difference
+    # Note: im_emp is already in logspace, so no need to convert it
+    residual_diff = (
+        np.log(catalogue.loc[:, psa_cols_filtered]) - im_emp.loc[:, psa_cols_filtered]
+    )
+
+    # Calculate mean and max residuals using the precomputed difference
+    catalogue["mean_residual"] = np.abs(residual_diff.mean(axis=1))
+    catalogue["max_residual"] = np.abs(
+        residual_diff.max(axis=1) - residual_diff.min(axis=1)
+    )
+
+    # Obtain the thresholds from parameters or use defaults from the config
+    config = cfg.Config()
+    mean_residual_threshold = (
+        config.get_value("mean_residual_threshold")
+        if mean_residual_threshold is None
+        else mean_residual_threshold
+    )
+    max_residual_threshold = (
+        config.get_value("max_residual_threshold")
+        if max_residual_threshold is None
+        else max_residual_threshold
+    )
+
+    # Create filters based on the thresholds
+    filters = {
+        "max_residual": {
+            "threshold": max_residual_threshold,
+            "reason": f"Empirical predictions max_residual exceeds threshold {max_residual_threshold}",
+        },
+        "mean_residual": {
+            "threshold": mean_residual_threshold,
+            "reason": f"Empirical predictions mean_residual exceeds threshold {mean_residual_threshold}",
+        },
+    }
+
+    # Apply the filters to the catalogue
+    skipped_list = []
+    for col, params in filters.items():
+        filt = catalogue[catalogue[col] > params["threshold"]]
+        if bypass_records is not None:
+            filt = filt[~filt["record_id"].isin(bypass_records)]
+        skipped = pd.DataFrame(
+            {
+                "record_id": filt["record_id"],
+                "reason": params["reason"],
+            }
+        )
+        skipped_list.append(skipped)
+
+    # Concatenate all skipped records
+    skipped_records = pd.concat(skipped_list, ignore_index=True)
+
+    return skipped_records
 
 
 def filter_duplicate_channels(
@@ -502,8 +771,8 @@ def filter_duplicate_channels(
     1. Records listed in `bypass_records` (highest priority)
     2. HN channels (Strong motion, high frequency)
     3. BN channels (Strong motion, lower frequency)
-    4. HH channels (Broadband, higher priority channel)
-    5. All other channels (Broadband, lowest priority)
+    4. HH channels (Broadband, high frequency)
+    5. BH channels (Broadband, lower frequency)
 
     If multiple records have the same priority, the first one encountered is kept.
     All other duplicates are removed and returned in the skipped records.
@@ -518,50 +787,38 @@ def filter_duplicate_channels(
     Returns
     -------
     pd.DataFrame
-        The filtered catalogue
-    pd.DataFrame
-        The skipped records
+        The skipped records to filter out of the catalogue
     """
     # Step 1: Create 'evid_sta' for grouping
     catalogue["evid_sta"] = catalogue["evid"].astype(str) + "_" + catalogue["sta"]
 
-    # Step 2: Mark all duplicates
-    dup_mask = catalogue["evid_sta"].duplicated(keep=False)
-    catalog_dups = catalogue[dup_mask].copy()
-
-    # Step 3: Create bypass flag using record_id
+    # Step 2: Create bypass flag using record_id
     if bypass_records is None:
         bypass_records = []
-    catalog_dups["bypass"] = catalog_dups["record_id"].isin(bypass_records)
+    catalogue["bypass"] = catalogue["record_id"].isin(bypass_records)
 
-    # Step 4: Define priority levels
-    priority = {"HN": 1, "BN": 2, "HH": 3}
-    catalog_dups["chan_priority"] = catalog_dups["chan"].map(priority).fillna(4)
+    # Step 3: Define priority levels
+    priority = {"HN": 1, "BN": 2, "HH": 3, "BH": 4}
+    catalogue["chan_priority"] = catalogue["chan"].map(priority).fillna(5)
+    # Step 4: Override priority for bypass records
+    catalogue.loc[catalogue["bypass"], "chan_priority"] = 0
 
-    # Step 5: Override priority for bypass records
-    catalog_dups.loc[catalog_dups["bypass"], "chan_priority"] = 0
+    # Step 5: Sort by priority and select top-priority row per group
+    catalog_sorted = catalogue.sort_values(by=["evid_sta", "chan_priority"])
+    # Remove records with priority 4 (not HN, BN, HH, BH)
+    catalog_sorted = catalog_sorted[catalog_sorted["chan_priority"] < 5]
+    best_dups = catalog_sorted.groupby("evid_sta", as_index=False).nth(0)
 
-    # Step 6: Sort by priority and select top-priority row per group
-    catalog_dups_sorted = catalog_dups.sort_values(by=["evid_sta", "chan_priority"])
-    best_dups = catalog_dups_sorted.groupby("evid_sta", as_index=False).nth(0)
-
-    # Step 7: Identify which records to drop (the non-best ones)
+    # Step 6: Identify which records to drop (the non-best ones)
     records_to_keep = best_dups["record_id"]
-    records_to_drop = catalog_dups[~catalog_dups["record_id"].isin(records_to_keep)]
+    records_to_drop = catalogue[~catalogue["record_id"].isin(records_to_keep)]
 
-    # Step 8: Prepare skipped_records
+    # Step 7: Prepare skipped_records
     skipped_records = pd.DataFrame(
         {"record_id": records_to_drop["record_id"], "reason": "Duplicate channels"}
     )
 
-    # Step 9: Remove skipped records from catalogue
-    catalogue = catalogue[~catalogue["record_id"].isin(records_to_drop["record_id"])]
-
-    # Step 10: Clean up and ensure uniqueness
-    assert len(catalogue["evid_sta"].unique()) == len(catalogue)
-    catalogue = catalogue.drop(columns=["evid_sta"])
-
-    return catalogue, skipped_records
+    return skipped_records
 
 
 def apply_all_filters(
@@ -569,23 +826,28 @@ def apply_all_filters(
     clipped_records_ffp: Path,
     bypass_records: np.ndarray = None,
     score_min: float = None,
-    multi_max: float = None,
+    multi_score_min: float = None,
     fmax_min: float = None,
     fmin_max: float = None,
+    min_mag: float = None,
 ):
     """
     Apply all the quality filters to the catalogue.
 
     This function performs the following filtering steps:
-    1) Filter by presence of GMC predictions.
-    2) Filter by score mean.
-    3) Filter by multi mean.
-    4) Filter by fmax.
-    5) Filter by fmin.
-    6) Filter by missing station information
-    7) Ensure only ground level locations are used.
-    8) Filter out clipped records.
-    9) Select the appropriate channel for duplicate HN/BN records for the same event/station.
+    - Ensure only ground level locations are used.
+    - Filter by minimum magnitude.
+    - Filter by presence of GMC predictions.
+    - Filter by score mean.
+    - Filter by multi event.
+    - Filter by fmax.
+    - Filter by fmin.
+    - Filter by missing station information.
+    - Filter out clipped records.
+    - Filter out jerk records.
+    - Filter out troublesome sensitivity records.
+    - Filter out records too far from empirical predictions.
+    - Select the appropriate channel for duplicate HN/BN records for the same event/station.
 
     Parameters
     ----------
@@ -597,80 +859,123 @@ def apply_all_filters(
         The records to bypass the quality checks.
     score_min : float, optional
         The minimum score value to filter on.
-    multi_max : float, optional
-        The maximum multi_mean value to filter on.
+    multi_score_min : float, optional
+        The minimum multi-event score value to filter on.
     fmax_min : float, optional
         The minimum fmax value to filter on.
     fmin_max : float, optional
         The maximum fmin value to filter on.
+    min_mag : float, optional
+        The minimum magnitude to filter on.
 
     Returns
     -------
     pd.DataFrame
         The filtered catalogue.
     pd.DataFrame
-        The skipped records.
+        The skipped records to filter out of the catalogue.
     """
 
     config = cfg.Config()
 
     # Get the config values if they are not provided
     score_min = score_min if score_min is not None else config.get_value("score_min")
-    multi_max = multi_max if multi_max is not None else config.get_value("multi_max")
+    multi_score_min = (
+        multi_score_min
+        if multi_score_min is not None
+        else config.get_value("multi_score_min")
+    )
     fmax_min = fmax_min if fmax_min is not None else config.get_value("fmax_min")
     fmin_max = fmin_max if fmin_max is not None else config.get_value("fmin_max")
+    mag_min = min_mag if min_mag is not None else config.get_value("quality_min_mag")
 
-    # Filter by has score mean
-    catalogue, skipped_records_has_score = filter_has_score_mean(
-        catalogue, bypass_records
+    catalogue_copy = catalogue.copy()
+
+    # Filter by magnitude
+    skipped_records_mag = filter_mag(catalogue_copy, mag_min)
+
+    # Find ground level locations
+    skipped_records_ground = filter_ground_level_locations(
+        catalogue_copy, bypass_records
     )
 
-    # Filter by score mean
-    catalogue, skipped_records_score = filter_score_mean(
-        catalogue, score_min, bypass_records
+    # Find has score mean
+    skipped_records_has_score = filter_has_score_mean(catalogue_copy, bypass_records)
+
+    # Find score mean
+    skipped_records_score = filter_score_mean(catalogue_copy, score_min, bypass_records)
+
+    # Find multi event
+    skipped_records_multi = filter_multi_event(
+        catalogue_copy, multi_score_min, bypass_records
     )
 
-    # Filter by multi mean
-    catalogue, skipped_records_multi = filter_multi_mean(
-        catalogue, multi_max, bypass_records
+    # Find fmax
+    skipped_records_fmax = filter_fmax(catalogue_copy, fmax_min, bypass_records)
+
+    # Find fmin
+    skipped_records_fmin = filter_fmin(catalogue_copy, fmin_max, bypass_records)
+
+    # Find missing station information
+    skipped_records_sta = filter_missing_sta_info(catalogue_copy, bypass_records)
+
+    # Find clipped records
+    skipped_records_clipped = apply_clipNet_filter(clipped_records_ffp, bypass_records)
+
+    # Find jerk records
+    skipped_records_jerk = apply_jerk_filter(clipped_records_ffp, bypass_records)
+
+    # Find troublesome sensitivity records
+    skipped_records_sensitivity = filter_troublesome_sensitivity(
+        catalogue_copy, bypass_records
     )
 
-    # Filter by fmax
-    catalogue, skipped_records_fmax = filter_fmax(catalogue, fmax_min, bypass_records)
-
-    # Filter by fmin
-    catalogue, skipped_records_fmin = filter_fmin(catalogue, fmin_max, bypass_records)
-
-    # Filter by missing station information
-    catalogue, skipped_records_sta = filter_missing_sta_info(catalogue, bypass_records)
-
-    # Filter by ground level locations
-    catalogue, skipped_records_ground = filter_ground_level_locations(
-        catalogue, bypass_records
-    )
-
-    # Filter by clipped records
-    catalogue, skipped_records_clipped = apply_clipNet_filter(
-        catalogue, clipped_records_ffp, bypass_records
-    )
-
-    # Filter by duplicate channels
-    catalogue, skipped_records_duplicate = filter_duplicate_channels(
-        catalogue, bypass_records
+    # Find empirical predictions
+    skipped_records_empirical = filter_empirical_predictions(
+        catalogue_copy, bypass_records
     )
 
     # Combine all the skipped records
     skipped_records = pd.concat(
         [
+            skipped_records_mag,
+            skipped_records_ground,
             skipped_records_has_score,
             skipped_records_score,
             skipped_records_multi,
             skipped_records_fmax,
             skipped_records_fmin,
-            skipped_records_ground,
-            skipped_records_duplicate,
+            skipped_records_sta,
+            skipped_records_clipped,
+            skipped_records_jerk,
+            skipped_records_sensitivity,
+            skipped_records_empirical,
         ]
     )
+
+    # Filter out the skipped records from the catalogue
+    catalogue = catalogue[~catalogue["record_id"].isin(skipped_records["record_id"])]
+
+    # Find duplicate channels
+    skipped_records_duplicate = filter_duplicate_channels(
+        catalogue.copy(), bypass_records
+    )
+
+    # Filter out the duplicate channels from the catalogue
+    catalogue = catalogue[
+        ~catalogue["record_id"].isin(skipped_records_duplicate["record_id"])
+    ]
+
+    # Add the skipped records from duplicate channels
+    skipped_records = pd.concat([skipped_records, skipped_records_duplicate])
+
+    # Ensure uniqueness
+    catalogue_test = catalogue.copy()
+    catalogue_test["evid_sta"] = (
+        catalogue_test["evid"].astype(str) + "_" + catalogue_test["sta"]
+    )
+    if len(catalogue_test["evid_sta"].unique()) != len(catalogue_test):
+        raise ValueError("Catalogue 'evid_sta' column must be unique.")
 
     return catalogue, skipped_records
 
@@ -681,14 +986,19 @@ def create_quality_db(
 ):
     """
     Create the quality database by running the following checks:
-    1) Check there are GMC predictions
-    2) Check against GMC predictions score mean
-    3) Check against GMC predictions multi mean
-    3) Check against GMC predictions fmax
-    5) Check against GMC predictions fmin
-    6) Ensure we use ground level locations
-    7) Filter out clipped records
-    8) Select which channel to use for duplicate HN, BN for the same evid / sta
+    - Filter by minimum magnitude.
+    - Filter by presence of GMC predictions.
+    - Filter by score mean.
+    - Filter by multi mean.
+    - Filter by fmax.
+    - Filter by fmin.
+    - Filter by missing station information.
+    - Ensure only ground level locations are used.
+    - Filter out clipped records.
+    - Filter out jerk records.
+    - Filter out troublesome sensitivity records.
+    - Filter out records too far from empirical predictions.
+    - Select the appropriate channel for duplicate HN/BN records for the same event/station.
 
     Parameters
     ----------
@@ -698,14 +1008,13 @@ def create_quality_db(
         The file path to the records that will bypass the quality checks
     """
     # Make the quality db directory
-    output_dir = main_dir / "quality_db"
+    output_dir = file_structure.get_quality_db_dir(main_dir)
     output_dir.mkdir(exist_ok=True)
 
     # Load the ground motion im catalogue
     flatfile_dir = file_structure.get_flatfile_dir(main_dir)
-    gm_df = pd.read_csv(
-        flatfile_dir / file_structure.FlatfileNames.GROUND_MOTION_IM_ROTD50_FLAT,
-        dtype={"evid": str},
+    gm_df = pd.read_parquet(
+        flatfile_dir / file_structure.FlatfileNames.GROUND_MOTION_IM_ROTD50_FLAT
     )
 
     # Get the clipped records
@@ -728,8 +1037,13 @@ def create_quality_db(
     # Filter the other flatfiles based on the records in the rotd50_flat dataframe
     filter_flatfiles_on_catalouge(flatfile_dir, output_dir, gm_df)
 
-    # Save the gm_df and skipped_records
-    gm_df.to_csv(output_dir / FlatfileNames.GROUND_MOTION_IM_ROTD50_FLAT, index=False)
+    # Save the gm_df and skipped_records, the quality database is always CSV
+    gm_df.to_csv(
+        (
+            output_dir / file_structure.FlatfileNames.GROUND_MOTION_IM_ROTD50_FLAT
+        ).with_suffix(".csv"),
+        index=False,
+    )
     skipped_records.to_csv(
         flatfile_dir / file_structure.SkippedRecordFilenames.QUALITY_SKIPPED_RECORDS,
         index=False,

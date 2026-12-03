@@ -1,5 +1,36 @@
 # NZGMDB Changelog
 
+## Version 4.4 - Dec 26 **2000-01-01 to 2025-12-31**
+* Adding Broadband data (HH, BH) to the database
+* New Quality Filter to remove Broadband data during certain time periods due to sensitivity issues
+* New Quality Filter to compare against an empirical GMPE (Atkinson 2022) to remove significant outliers
+* Add ability to generate a report to compare NZGMDB versions
+* Add GMC skipped reasons
+* Update to use the new NZCVM 2.09 basins
+* TPVZ calculation fix
+* New script for converting ascii to common at2 format
+* Multi-trace handling with new waveform extraction step and file
+* Use a priority phase arrival list for estimated p-waves for extraction
+* Update to use NGA-West3 method of waveform extraction using ds595 + 3 * std
+* Adds installation dates for sites
+* New Quality Filter to check for Jerk in the waveform from ClipNet
+* Adjust magnitude filters: full ≥ 2.5; quality-filtered ≥ 3.5.
+* Added Hyp_depth to geometry table
+* Adjusted is_ground_level logic by adding in FDSN Inventory data
+* Add XML inventory information per station
+* Temporary array tooling (`nzgmdb/tmp_array`, `scripts/tmp_arrays.py`) to find, bulk download (any date window, added to existing data), check and back up temporary array data, with embargoed data tracked in a pending list and `recheck-pending` to add it once released
+* Change processing to use remove response instead of remove sensitivity
+* Updated CMT solutions for domain regions
+* Increased date range to end of 2025
+* Vs30 and Z1.0 / 2.5 for missing station metadata
+* Station data from multiple FDSN providers (GeoNet plus temporary arrays from AUSPASS and IRIS) set in `config.yaml`
+* Added PGD to the IMs
+* IM results saved as batched parquet files and merged into the flatfiles
+* New multi-event detection using STA/LTA triggers, replacing the previous multi-mean quality filter
+* Station record report showing why sites in the full database were rejected from the quality database
+* Real-time pipeline for near-real-time NZGMDB runs, with Slack event threads, SeismicNow updates and an automated CMT (`nzgmdb/real_time`)
+* Packaged for PyPI as `nzgmdb`, with exact dependency versions in `requirements.txt` and the version taken from git tags
+
 ## Version 4.3 - July 25 **2000-01-01 to 2024-12-31**
 * Sensitivity Fix (previously always taking first value not for actual datetime expected)
 * Add back Reyners Relocations for Domain (Non FF or CMT solution) Earthquakes

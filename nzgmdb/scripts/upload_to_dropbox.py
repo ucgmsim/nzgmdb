@@ -40,6 +40,10 @@ def zip_files(file_list: list, output_dir: Path, zip_name: str):
     zip_filename = output_dir / f"{zip_name}.zip"
     with zipfile.ZipFile(zip_filename, "w", zipfile.ZIP_DEFLATED) as zipf:
         for file_path in file_list:
+            # Not every run makes every flatfile (e.g. no FAS IMs), so skip missing ones
+            if not file_path.exists():
+                print(f"Skipping missing file {file_path} for {zip_name}.zip")
+                continue
             zipf.write(file_path, arcname=file_path.name)
     return zip_filename  # Return zip file path for later use
 
@@ -108,14 +112,57 @@ def main(
     """
     output_dir = input_dir / "zips"
     output_dir.mkdir(parents=True, exist_ok=True)
-    dropbox_version_dir = f"{DROPBOX_PATH}/{version}"
+    failed_files = []
 
     if version is None:
         version = input_dir.name
+    dropbox_version_dir = f"{DROPBOX_PATH}/{version}"
 
     flatfiles_dir = file_structure.get_flatfile_dir(input_dir)
     snr_fas_dir = file_structure.get_snr_fas_dir(input_dir)
     waveforms_dir = file_structure.get_waveform_dir(input_dir)
+
+    # Check if there is a quality_db directory and zip it
+    quality_db_dir = file_structure.get_quality_db_dir(input_dir)
+    if quality_db_dir.exists():
+        quality_db_files = list(quality_db_dir.rglob("*.csv"))
+        quality_db_zip = zip_files(
+            quality_db_files, output_dir, f"quality_flatfiles_{version}"
+        )
+
+        # Upload quality_db zip to Dropbox
+        failed_files.append(upload_zip_to_dropbox(quality_db_zip, dropbox_version_dir))
+
+    # 2) Zip flatfiles_{ver}.zip
+    flatfiles = [flatfiles_dir / file for file in file_structure.FlatfileNames]
+    flatfiles_zip = zip_files(flatfiles, output_dir, f"flatfiles_{version}")
+    failed_files.append(upload_zip_to_dropbox(flatfiles_zip, dropbox_version_dir))
+
+    # 6) Zip XML inventory files if they exist
+    stationxml_dir = file_structure.get_stationxml_dir(input_dir)
+    if stationxml_dir.exists():
+        xml_files = list(stationxml_dir.rglob("*.xml"))
+        xml_zip = zip_files(xml_files, output_dir, f"stationxml_{version}")
+        # Upload XML zip to Dropbox
+        failed_files.append(upload_zip_to_dropbox(xml_zip, dropbox_version_dir))
+
+    # 3) Zip skipped_{ver}.zip
+    skipped_files = [
+        flatfiles_dir / file
+        for file in file_structure.SkippedRecordFilenames
+        if quality_db_dir.exists()
+        or file != file_structure.SkippedRecordFilenames.QUALITY_SKIPPED_RECORDS
+    ]
+    skipped_zip = zip_files(skipped_files, output_dir, f"skipped_{version}")
+    failed_files.append(upload_zip_to_dropbox(skipped_zip, dropbox_version_dir))
+
+    # 4) Zip pre_flatfiles_{ver}.zip
+    pre_flatfiles = [flatfiles_dir / file for file in file_structure.PreFlatfileNames]
+    pre_flatfiles_zip = zip_files(pre_flatfiles, output_dir, f"pre_flatfiles_{version}")
+
+    # 5) Zip snr_fas_{ver}.zip
+    snr_files = list(snr_fas_dir.rglob("*.csv"))
+    snr_fas_zip = zip_files(snr_files, output_dir, f"snr_fas_{version}")
 
     # 1) Zip the waveforms per year
     waveform_output_dir = output_dir / "waveforms"
@@ -145,42 +192,7 @@ def main(
             )
         event_zips[year_folder.name] = year_event_zips
 
-    # 2) Zip flatfiles_{ver}.zip
-    flatfiles = [flatfiles_dir / file for file in file_structure.FlatfileNames]
-    flatfiles_zip = zip_files(flatfiles, output_dir, f"flatfiles_{version}")
-
-    # Check if there is a quality_db directory and zip it
-    quality_db_dir = input_dir / "quality_db"
-    if quality_db_dir.exists():
-        quality_db_files = list(quality_db_dir.rglob("*.csv"))
-        quality_db_zip = zip_files(
-            quality_db_files, output_dir, f"quality_flatfiles_{version}"
-        )
-
-        # Upload quality_db zip to Dropbox
-        upload_zip_to_dropbox(quality_db_zip, dropbox_version_dir)
-
-    # 3) Zip skipped_{ver}.zip
-    skipped_files = [
-        flatfiles_dir / file
-        for file in file_structure.SkippedRecordFilenames
-        if quality_db_dir.exists()
-        or file != file_structure.SkippedRecordFilenames.QUALITY_SKIPPED_RECORDS
-    ]
-    skipped_zip = zip_files(skipped_files, output_dir, f"skipped_{version}")
-
-    # 4) Zip pre_flatfiles_{ver}.zip
-    pre_flatfiles = [flatfiles_dir / file for file in file_structure.PreFlatfileNames]
-    pre_flatfiles_zip = zip_files(pre_flatfiles, output_dir, f"pre_flatfiles_{version}")
-
-    # 5) Zip snr_fas_{ver}.zip
-    snr_files = list(snr_fas_dir.rglob("*.csv"))
-    snr_fas_zip = zip_files(snr_files, output_dir, f"snr_fas_{version}")
-
     # Upload everything to Dropbox
-    failed_files = []
-    failed_files.append(upload_zip_to_dropbox(flatfiles_zip, dropbox_version_dir))
-    failed_files.append(upload_zip_to_dropbox(skipped_zip, dropbox_version_dir))
     failed_files.append(upload_zip_to_dropbox(pre_flatfiles_zip, dropbox_version_dir))
     failed_files.append(upload_zip_to_dropbox(snr_fas_zip, dropbox_version_dir))
 
@@ -324,10 +336,16 @@ def upload_failed_files(
 def download_dropbox_archive(
     output_dir: Annotated[Path, typer.Argument(exists=True)],
     version: Annotated[str, typer.Argument()],
+    ignore_flatfiles: Annotated[bool, typer.Option()] = False,
+    ignore_waveforms: Annotated[bool, typer.Option()] = False,
+    ignore_snrfas: Annotated[bool, typer.Option()] = False,
+    ignore_quality: Annotated[bool, typer.Option()] = False,
+    ignore_xml: Annotated[bool, typer.Option()] = False,
 ) -> None:
     """
     Download the NZGMDB archive from Dropbox.
     And extract the contents into the output directory, setup for a NZGMDB pipeline run.
+    Default is to download everything, but can ignore specific sections.
 
     Parameters
     ----------
@@ -335,6 +353,16 @@ def download_dropbox_archive(
         Directory where the NZGMDB archive will be downloaded and extracted.
     version : str
         Version of the NZGMDB archive to download, e.g. "4p3".
+    ignore_flatfiles : bool
+        Whether to ignore downloading flatfiles.
+    ignore_waveforms : bool
+        Whether to ignore downloading waveforms.
+    ignore_snrfas : bool
+        Whether to ignore downloading SNR FAS files.
+    ignore_quality : bool
+        Whether to ignore downloading quality flatfiles.
+    ignore_xml : bool
+        Whether to ignore downloading station XML files.
     """
     dropbox_version_dir = f"{DROPBOX_PATH}/{version}"
 
@@ -344,64 +372,86 @@ def download_dropbox_archive(
     snr_fas_zip = f"snr_fas_{version}.zip"
     quality_zip = f"quality_flatfiles_{version}.zip"
     skipped_zip = f"skipped_{version}.zip"
+    xml_zip = f"stationxml_{version}.zip"
 
     # Local paths for the zip files outputs
 
     flatfiles_dir = file_structure.get_flatfile_dir(output_dir)
     snr_fas_dir = file_structure.get_snr_fas_dir(output_dir)
     waveform_dir = file_structure.get_waveform_dir(output_dir)
-    quality_dir = output_dir / "quality_db"
+    quality_dir = file_structure.get_quality_db_dir(output_dir)
+    xml_dir = file_structure.get_stationxml_dir(output_dir)
     zip_dir = output_dir / "zips"
-    # Make the dirs
-    flatfiles_dir.mkdir(exist_ok=True)
-    snr_fas_dir.mkdir(exist_ok=True)
-    waveform_dir.mkdir(exist_ok=True)
-    quality_dir.mkdir(exist_ok=True)
     zip_dir.mkdir(exist_ok=True)
 
-    # List of (dropbox_zip_path, local_zip_path, extract_dir)
-    zips_to_download = [
-        (
-            f"{dropbox_version_dir}/{flatfiles_zip}",
-            zip_dir / flatfiles_zip,
-            flatfiles_dir,
-        ),
-        (
-            f"{dropbox_version_dir}/{pre_flatfiles_zip}",
-            zip_dir / pre_flatfiles_zip,
-            flatfiles_dir,
-        ),
-        (
-            f"{dropbox_version_dir}/{snr_fas_zip}",
-            zip_dir / snr_fas_zip,
-            snr_fas_dir,
-        ),
-        (f"{dropbox_version_dir}/{quality_zip}", zip_dir / quality_zip, quality_dir),
-        (f"{dropbox_version_dir}/{skipped_zip}", zip_dir / skipped_zip, flatfiles_dir),
-    ]
-
-    # Gather the list of waveform zip files from Dropbox
-    dropbox_waveforms_dir = f"{DROPBOX_PATH}/{version}/waveforms"
-    result = subprocess.run(
-        ["rclone", "lsf", dropbox_waveforms_dir],
-        shell=False,
-        capture_output=True,
-        text=True,
-    )
-    waveform_files = [
-        line.strip()
-        for line in result.stdout.splitlines()
-        if line.strip().endswith(".zip")
-    ]
-
-    # Add waveform zips
-    for wf_zip in waveform_files:
-        dropbox_zip_path = f"{dropbox_waveforms_dir}/{wf_zip}"
-        local_extract_path = output_dir / "waveforms" / wf_zip.split(".")[0]
-        local_extract_path.mkdir(parents=True, exist_ok=True)
-        zips_to_download.append(
-            (dropbox_zip_path, zip_dir / wf_zip, local_extract_path)
+    # Create list of zips to download
+    zips_to_download = []
+    if not ignore_flatfiles:
+        flatfiles_dir.mkdir(exist_ok=True)
+        zips_to_download.extend(
+            [
+                (
+                    f"{dropbox_version_dir}/{flatfiles_zip}",
+                    zip_dir / flatfiles_zip,
+                    flatfiles_dir,
+                ),
+                (
+                    f"{dropbox_version_dir}/{pre_flatfiles_zip}",
+                    zip_dir / pre_flatfiles_zip,
+                    flatfiles_dir,
+                ),
+                (
+                    f"{dropbox_version_dir}/{skipped_zip}",
+                    zip_dir / skipped_zip,
+                    flatfiles_dir,
+                ),
+            ]
         )
+    if not ignore_snrfas:
+        snr_fas_dir.mkdir(exist_ok=True)
+        zips_to_download.append(
+            (f"{dropbox_version_dir}/{snr_fas_zip}", zip_dir / snr_fas_zip, snr_fas_dir)
+        )
+    if not ignore_quality:
+        quality_dir.mkdir(exist_ok=True)
+        zips_to_download.append(
+            (f"{dropbox_version_dir}/{quality_zip}", zip_dir / quality_zip, quality_dir)
+        )
+
+    # Gather waveform zips if not ignored
+    if not ignore_waveforms:
+        waveform_dir.mkdir(exist_ok=True)
+        dropbox_waveforms_dir = f"{DROPBOX_PATH}/{version}/waveforms"
+        result = subprocess.run(
+            ["rclone", "lsf", dropbox_waveforms_dir],
+            shell=False,
+            capture_output=True,
+            text=True,
+        )
+        waveform_files = [
+            line.strip()
+            for line in result.stdout.splitlines()
+            if line.strip().endswith(".zip")
+        ]
+
+        # Add waveform zips
+        for wf_zip in waveform_files:
+            dropbox_zip_path = f"{dropbox_waveforms_dir}/{wf_zip}"
+            local_extract_path = output_dir / "waveforms" / wf_zip.split(".")[0]
+            local_extract_path.mkdir(parents=True, exist_ok=True)
+            zips_to_download.append(
+                (dropbox_zip_path, zip_dir / wf_zip, local_extract_path)
+            )
+
+    # Gather stationxml zip if exists
+    if not ignore_xml:
+        xml_dir.mkdir(exist_ok=True)
+        zips_to_download.append(
+            f"{dropbox_version_dir}/{xml_zip}", zip_dir / xml_zip, xml_dir
+        )
+
+    # Ensure there is something to download
+    assert len(zips_to_download) > 0, "No zips to download."
 
     # Download and extract all zips
     for dropbox_zip, local_zip, extract_dir in zips_to_download:
@@ -422,21 +472,22 @@ def download_dropbox_archive(
         except Exception as e:  # noqa: BLE001
             print(f"Failed to extract {local_zip}: {e}")
 
-    # Manage the waveforms data structure
-    for year_dir in waveform_dir.iterdir():
-        for file in year_dir.iterdir():
-            if file.is_file():
-                event_name = file.name.split("_")[0]
-                event_dir = year_dir / event_name
-                mseed_dir = event_dir / "mseed"
-                processed_dir = event_dir / "processed"
-                mseed_dir.mkdir(parents=True, exist_ok=True)
-                processed_dir.mkdir(parents=True, exist_ok=True)
+    # Manage the waveforms data structure if not ignored
+    if not ignore_waveforms:
+        for year_dir in waveform_dir.iterdir():
+            for file in year_dir.iterdir():
+                if file.is_file():
+                    event_name = file.name.split("_")[0]
+                    event_dir = year_dir / event_name
+                    mseed_dir = event_dir / "mseed"
+                    processed_dir = event_dir / "processed"
+                    mseed_dir.mkdir(parents=True, exist_ok=True)
+                    processed_dir.mkdir(parents=True, exist_ok=True)
 
-                if file.suffix == ".mseed":
-                    shutil.move(str(file), str(mseed_dir / file.name))
-                elif file.suffix in [".000", ".090", ".ver"]:
-                    shutil.move(str(file), str(processed_dir / file.name))
+                    if file.suffix == ".mseed":
+                        shutil.move(str(file), str(mseed_dir / file.name))
+                    elif file.suffix in [".000", ".090", ".ver"]:
+                        shutil.move(str(file), str(processed_dir / file.name))
 
 
 if __name__ == "__main__":

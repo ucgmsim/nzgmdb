@@ -10,19 +10,19 @@ Specifically, it performs **relocations** and **tectonic mapping** by integratin
 To add tectonic domains to the earthquake source table, run:
 
 ```bash
-python -m nzgmdb.scripts.run_nzgmdb merge-tect-domain <eq_source_ffp> <output_dir> [--n-procs N]
+python -m nzgmdb.scripts.run_nzgmdb merge-tect-domain <eq_source_ffp> <out_ffp> [--n-procs N]
 ```
 
 **Parameters:**
 - **eq_source_ffp**: Path to the earthquake source table CSV file (from [Parse Geonet](https://github.com/ucgmsim/nzgmdb/wiki/Parse-Geonet) step)
-- **output_dir**: Directory where the enhanced earthquake source table will be saved
+- **out_ffp**: Output CSV file for the earthquake source table with tectonic domains
 - **n-procs**: Number of processes to use for parallel computation (default: 1)
 
 **Example:**
 ```bash
 python -m nzgmdb.scripts.run_nzgmdb merge-tect-domain \
     nzgmdb_output/flatfiles/earthquake_source_table_geonet.csv \
-    nzgmdb_output/flatfiles/ \
+    nzgmdb_output/flatfiles/earthquake_source_table_tectonic.csv \
     --n-procs 6
 ```
 
@@ -46,11 +46,12 @@ Relocations are applied from the Reyners Catalogue to improve location accuracy:
 - Sets `reloc` field to "reyners" for successfully relocated events
 
 ### 🔹 2. Centroid Moment Tensor (CMT) Solutions
-GeoNet CMT location solutions are applied, which override Reyners relocations when overlapping:
+GeoNet and John Townend CMT location solutions are applied, which override Reyners relocations when overlapping:
 
-**GeoNet CMT Solutions**
+**CMT Solutions**
 
-- Applies Centroid Moment Tensor (CMT) solutions from GeoNet
+- Applies Centroid Moment Tensor (CMT) solutions from GeoNet and John Townend study
+- Overrides previous relocations (including Reyners) when CMT solutions are available
 - Updates source parameters: mag (Mw), lat, lon, depth
 - Sets metadata fields: mag_type="Mw", mag_method="CMT", loc_type="CMT", loc_grid="CMT", reloc="no"
 
@@ -128,7 +129,6 @@ The enhanced earthquake source table contains all original fields plus:
 The step uses several configuration parameters from `config.yaml`:
 
 - **nzsmdb_url**: URL for NZ Strong Motion Database flatfile
-- **cmt_url**: URL for GeoNet CMT solutions
 - **ll_num**: WGS84 coordinate system identifier
 - **nztm_num**: NZTM coordinate system identifier
 
@@ -136,6 +136,6 @@ The step uses several configuration parameters from `config.yaml`:
 
 ## 🔗 Related Steps
 
-- **Previous**: [Parse Geonet](Parse-Geonet.md) - Provides the initial earthquake source table
-- **Next**: [Phase Arrival](Phase-Arrival.md) - Uses the enhanced event locations for wave arrival calculations
-- **Related**: [Calculate Distances](Calculate-Distances.md) - Uses tectonic classifications for distance calculations
+- **Previous**: [Waveform Extraction](Waveform-Extraction.md) - Extracts waveform data from the FDSN for selected events and stations
+- **Next**: [Phase Arrival](Phase-Arrival.md) - Uses PhaseNet to pick phase arrivals directly on waveforms
+- **Related**: [Calculate Distances](Calculate-Distances.md) - Uses tectonic classifications to assist distance calculations

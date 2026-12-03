@@ -42,7 +42,7 @@ python -m nzgmdb.scripts.upload_to_dropbox download-dropbox-archive <output_dir>
 The Upload to Dropbox step is an **optional** final step that requires:
 - **[Merge Flatfiles](https://github.com/ucgmsim/nzgmdb/wiki/Merge-Flatfiles)** (generates final flatfile outputs)
 - **Rclone Configuration** (see Setup section below)
-- **[Quality DB]()** (generates quality database files, optional)
+- **[Quality DB](Quality-DB.md)** (generates quality database files, optional)
 
 ---
 
@@ -79,7 +79,7 @@ Files are uploaded to: `dropbox:/QuakeCoRE/Public/NZGMDB/{version}/`
 The process creates several thematic ZIP archives:
 
 **1. Flatfiles Archive (`flatfiles_{version}.zip`)**
-- Contains all final CSV flatfiles from the flatfiles directory
+- Contains all final flatfiles from the flatfiles directory (the IM flatfiles are parquet, the rest CSV)
 - Includes earthquake source table, IM results, metadata files
 - Uses `file_structure.FlatfileNames` for consistent file selection
 
@@ -99,6 +99,11 @@ The process creates several thematic ZIP archives:
 **5. Quality Database Archive (`quality_flatfiles_{version}.zip`)** *(if present)*
 - Contains quality-filtered flatfiles from the quality_db directory
 - Only created if quality database processing was enabled
+
+**6. Station XML Inventory Archive (`stationxml_{version}.zip`)** *(if present)*
+- Contains station XML inventory files
+- Only created if station XML inventories were generated
+- Recursively includes all `*.xml` files from the stationxml directory
 
 ### 🔹 Waveform Packaging
 
@@ -147,6 +152,7 @@ dropbox:/QuakeCoRE/Public/NZGMDB/{version}/
 ├── skipped_{version}.zip             # Failed records documentation
 ├── snr_fas_{version}.zip             # SNR and FAS data
 ├── quality_flatfiles_{version}.zip   # Quality-filtered database (optional)
+├── stationxml_{version}.zip          # Station XML inventories (optional)
 └── waveforms/
     ├── {year1}.zip                   # Year-level waveform archive
     ├── {year2}.zip                   # Year-level waveform archive
@@ -169,6 +175,7 @@ All created ZIP files are stored locally in `{input_directory}/zips/` before upl
 ├── skipped_{version}.zip
 ├── snr_fas_{version}.zip
 ├── quality_flatfiles_{version}.zip
+├── stationxml_{version}.zip
 ├── failed_files.txt # (if any uploads failed)
 └── waveforms/
     ├── {year}.zip

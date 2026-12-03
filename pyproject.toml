@@ -3,7 +3,7 @@ requires = ["setuptools", "setuptools-scm"]
 build-backend = "setuptools.build_meta"
 
 [project]
-name = "NZGMDB"
+name = "nzgmdb"
 authors = [
     {name = "QuakeCoRE" },
 ]
@@ -15,7 +15,18 @@ dynamic = ["version", "dependencies"]
 [tool.setuptools.dynamic]
 dependencies = {file = ["requirements.txt"]}
 
+[project.urls]
+Homepage = "https://github.com/ucgmsim/nzgmdb"
+
+[tool.setuptools_scm]
+
+[tool.setuptools.packages.find]
+where = ["."]
+include = ["nzgmdb*"]
+
 [tool.ruff.lint]
+# Pin the base rule set so newer ruff versions (which widen the defaults) don't change CI results
+select = ["E4", "E7", "E9", "F"]
 extend-select = [
   # isort imports
   "I",
@@ -50,7 +61,7 @@ ignore = [
 convention = "numpy"
 
 [tool.ruff.lint.isort]
-known-first-party = ["qcore", "oq_wrapper", "IM", "velocity_modelling", "source_modelling"]
+known-first-party = ["qcore", "oq_wrapper", "IM", "velocity_modelling", "source_modelling", "cmt_solutions"]
 
 [tool.ruff.lint.per-file-ignores]
 # Ignore no docstring in __init__.py

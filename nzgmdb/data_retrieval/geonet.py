@@ -14,16 +14,21 @@ import obspy
 import pandas as pd
 import requests
 from obspy.clients.fdsn import Client as FDSN_Client
-from obspy.core.event import Event, Magnitude
+from obspy.core.event import Event, Magnitude, Origin
 from obspy.core.inventory import Inventory, Network, Station
+from obspy.geodetics import kilometers2degrees
+from obspy.taup import TauPyModel
 from pandas.errors import EmptyDataError
 from scipy.interpolate import interp1d
 
-from nzgmdb.data_processing import filtering
+from nzgmdb.data_retrieval import inventory_xml
 from nzgmdb.management import config as cfg
 from nzgmdb.management import custom_errors, file_structure
 from nzgmdb.management.data_registry import NZGMDB_DATA
-from nzgmdb.mseed_management import creation
+from oq_wrapper import constants, estimations, wrapper
+
+# Seconds to wait for a GeoNet quake API response
+GEONET_API_TIMEOUT_S = 30
 
 
 class EventData(NamedTuple):
@@ -31,14 +36,12 @@ class EventData(NamedTuple):
     A named tuple to store each events data.
     """
 
-    event_line: list[Any]
+    event_line: list[Any] | None
     """The full event line with all metadata."""
-    station_magnitudes: list[Any]
-    """List of custom station magnitudes with metadata."""
-    skipped_records: list[str]
-    """List of records skipped during processing."""
-    clipped_records: list[str]
-    """List of clipped records."""
+    station_extraction_table: pd.DataFrame
+    """The station extraction table with all metadata for wavefrom extraction."""
+    skipped_records: pd.DataFrame
+    """The skipped records with reasons for skipping a record"""
 
 
 def get_max_magnitude(magnitudes: list[Magnitude], mag_type: str):
@@ -65,6 +68,44 @@ def get_max_magnitude(magnitudes: list[Magnitude], mag_type: str):
     return None
 
 
+def get_preferred_origin_magnitude(
+    event_cat: Event,
+) -> tuple[Origin | None, Magnitude | None]:
+    """
+    Get the preferred origin and magnitude of an event.
+
+    preferred_origin() and preferred_magnitude() return None in a forkserver worker,
+    as the resource id links are not restored when the event is unpickled, so fall
+    back to matching the preferred ids to the event's origins and magnitudes.
+
+    Parameters
+    ----------
+    event_cat : Event
+        The event to get the preferred origin and magnitude from
+
+    Returns
+    -------
+    Origin | None
+        The preferred origin, None if the event has none
+    Magnitude | None
+        The preferred magnitude, None if the event has none
+    """
+    origin = event_cat.preferred_origin()
+    if origin is None and event_cat.preferred_origin_id is not None:
+        origin_id = str(event_cat.preferred_origin_id)
+        origin = next(
+            (o for o in event_cat.origins if str(o.resource_id) == origin_id), None
+        )
+    magnitude = event_cat.preferred_magnitude()
+    if magnitude is None and event_cat.preferred_magnitude_id is not None:
+        magnitude_id = str(event_cat.preferred_magnitude_id)
+        magnitude = next(
+            (m for m in event_cat.magnitudes if str(m.resource_id) == magnitude_id),
+            None,
+        )
+    return origin, magnitude
+
+
 def fetch_event_line(event_cat: Event, event_id: str):
     """
     Fetch the event line from the geonet client to be added to the event_df
@@ -84,11 +125,10 @@ def fetch_event_line(event_cat: Event, event_id: str):
     reloc = "no"  # Indicates if an earthquake has been relocated, default to 'no'.
 
     # Get the preferred magnitude and preferred origin
-    preferred_origin = event_cat.preferred_origin()
-    preferred_magnitude = event_cat.preferred_magnitude()
+    preferred_origin, preferred_magnitude = get_preferred_origin_magnitude(event_cat)
 
-    # If the preferred origin is None, return None
-    if preferred_origin is None:
+    # If the preferred origin or magnitude is None, return None
+    if preferred_origin is None or preferred_magnitude is None:
         return None
 
     # Extract basic info from the catalogue
@@ -106,21 +146,14 @@ def fetch_event_line(event_cat: Event, event_id: str):
         if preferred_origin.earth_model_id is None
         else str(preferred_origin.earth_model_id).split("/")[1]
     )
-    ev_ndef = (
-        None
-        if preferred_origin.quality.used_phase_count is None
-        else preferred_origin.quality.used_phase_count
-    )
-    ev_nsta = (
-        None
-        if preferred_origin.quality.used_station_count is None
-        else preferred_origin.quality.used_station_count
-    )
-    std = (
-        None
-        if preferred_origin.quality.standard_error is None
-        else preferred_origin.quality.standard_error
-    )
+    quality = preferred_origin.quality
+    ev_ndef, ev_nsta, std = None, None, None
+    if quality is not None:
+        ev_ndef = None if quality.used_phase_count is None else quality.used_phase_count
+        ev_nsta = (
+            None if quality.used_station_count is None else quality.used_station_count
+        )
+        std = None if quality.standard_error is None else quality.standard_error
 
     pref_mag_type = preferred_magnitude.magnitude_type
 
@@ -137,7 +170,7 @@ def fetch_event_line(event_cat: Event, event_id: str):
             if mb_mag.station_count < 3:
                 loc_mag = max(
                     [ml_loc_mag, mlv_loc_mag],
-                    key=lambda mag: (mag.station_count if mag else 0),
+                    key=lambda mag: mag.station_count if mag else 0,
                 )
                 if 0 < loc_mag.station_count <= mb_mag.station_count:
                     loc_mag = mb_mag
@@ -149,7 +182,7 @@ def fetch_event_line(event_cat: Event, event_id: str):
             if ml_loc_mag or mlv_loc_mag:
                 loc_mag = max(
                     [ml_loc_mag, mlv_loc_mag],
-                    key=lambda mag: (mag.station_count if mag else 0),
+                    key=lambda mag: mag.station_count if mag else 0,
                 )
             else:
                 # No ML or MLv, try M
@@ -214,17 +247,19 @@ def get_stations_within_radius(
     mw_rrup_data : np.ndarray
         The Mw_rrup data to get the interpolation function to determine the max radius.
     inventory : Inventory
-        The inventory of the stations from all networks to extract the stations from
+        The channel level inventory of the stations from all networks to extract the stations from
+        Stations without a channel active at the event time are removed
 
     Returns
     -------
     Inventory
         The subset of the inventory with the stations within the radius
     """
-    preferred_magnitude = event_cat.preferred_magnitude().mag
-    preferred_origin = event_cat.preferred_origin()
+    preferred_origin, preferred_magnitude = get_preferred_origin_magnitude(event_cat)
+    preferred_magnitude = preferred_magnitude.mag
     event_lat = preferred_origin.latitude
     event_lon = preferred_origin.longitude
+    ev_datetime = preferred_origin.time
 
     # Get the max radius
     mags = mw_rrup_data[:, 0]
@@ -240,27 +275,29 @@ def get_stations_within_radius(
     maxradius = obspy.geodetics.kilometers2degrees(rrup)
 
     inv_sub = inventory.select(
-        latitude=event_lat, longitude=event_lon, maxradius=maxradius
+        latitude=event_lat,
+        longitude=event_lon,
+        maxradius=maxradius,
+        starttime=ev_datetime,
+        endtime=ev_datetime,
     )
 
     return inv_sub
 
 
-def fetch_sta_mag_line(
+def fetch_sta_extraction(
     station: Station,
     network: Network,
-    event_cat: Event,
+    provider: str | None,
+    preferred_origin: Origin,
     event_id: str,
-    main_dir: Path,
-    client_NZ: FDSN_Client,
     pref_mag: float,
     pref_mag_type: str,
     site_table: pd.DataFrame,
-    only_record_ids: pd.DataFrame = None,
 ):
     """
-    Fetch the station magnitude line from the geonet client to be added to the sta_mag_df
-    Also creates the mseed files for the station
+    Fetch the extraction table for a station to be added to the station extraction table
+    such as the vs30, z1p0, r_hyp, ds_mean, ds_std, and ptime_est.
 
     Parameters
     ----------
@@ -268,41 +305,41 @@ def fetch_sta_mag_line(
         The station to fetch the data for
     network : Network
         The network of the station
-    event_cat : Event
-        The event catalogue to fetch the data from
+    provider : str | None
+        The provider of the station's network, however if None, the station will be skipped and a reason will be returned
+    preferred_origin : Origin
+        The event's preferred origin, passed directly as preferred_origin() returns
+        None in a forkserver worker
     event_id : str
         The event id
-    main_dir : Path
-        The main directory of the NZGMDB results (Highest level directory)
-    client_NZ : FDSN_Client
-        The geonet client to fetch the data from New Zealand
     pref_mag : float
         The preferred magnitude
     pref_mag_type : str
         The preferred magnitude type
     site_table : pd.DataFrame
         The site table to extract the vs30 value from
-    only_record_ids : pd.DataFrame (optional)
-        Will only fetch the data for the record ids in the df
 
     Returns
     -------
-    list
-        The station magnitude line to be added to the sta_mag_df
-    list
-        The skipped records
-    list
-        The clipped records
+    pd.DataFrame
+        The station extraction table with the data for the station
+    pd.DataFrame
+        The skipped reasons if the station has an issue getting a phase arrival
     """
-    sta_mag_line = []
-    skipped_records = []
-    clipped_records = []
-    # Get the clipping threshold
     config = cfg.Config()
-    threshold = config.get_value("clip_threshold")
 
-    # Get the preferred_origin
-    preferred_origin = event_cat.preferred_origin()
+    if provider is None:
+        print(
+            f"Warning: No provider found for network {network.code}. Skipping station {station.code}."
+        )
+        skipped_reason = pd.DataFrame(
+            {
+                "record_id": [f"{event_id}_{station.code}"],
+                "skipped_reason": ["No provider found for network"],
+            }
+        )
+        return pd.DataFrame(), skipped_reason
+
     ev_lat = preferred_origin.latitude
     ev_lon = preferred_origin.longitude
 
@@ -315,166 +352,111 @@ def fetch_sta_mag_line(
     )
     r_epi = dist / 1000
     ev_depth = preferred_origin.depth / 1000
-    r_hyp = ((r_epi) ** 2 + (ev_depth + station.elevation) ** 2) ** 0.5
+    r_hyp = ((r_epi) ** 2 + (ev_depth + station.elevation / 1000) ** 2) ** 0.5
 
-    # Get the vs30 value
-    site_vs30_row = site_table.loc[
-        (site_table["net"] == network.code) & (site_table["sta"] == station.code),
-        "Vs30",
+    # Get the vs30 / z1p0 value
+    site_row = site_table.loc[
+        (site_table["net"] == network.code) & (site_table["sta"] == station.code), :
     ]
-    vs30 = None if site_vs30_row.empty else site_vs30_row.values[0]
-
-    # Get the waveforms
-    st = creation.get_waveforms(
-        preferred_origin,
-        client_NZ,
-        network.code,
-        station.code,
-        event_cat.preferred_magnitude().mag,
-        r_hyp,
-        r_epi,
-        vs30,
-        only_record_ids,
-    )
-    # Check that data was found
-    if st is None:
-        skipped_records.append([f"{event_id}_{station.code}", "No Waveform Data"])
-        return sta_mag_line, skipped_records, []
-
-    # Get the unique channels (Using first 2 keys) and locations
-    unique_channels = set([(tr.stats.channel[:2], tr.stats.location) for tr in st])
-
-    # Split the stream into mseeds
-    mseeds, raised_issues = creation.split_stream_into_mseeds(
-        st, unique_channels, event_id
+    vs30 = config.get_value("vs30") if site_row.empty else site_row["Vs30"].values[0]
+    z1p0 = (
+        estimations.chiou_young_08_calc_z1p0(vs30)
+        if site_row.empty
+        else site_row["Z1.0"].values[0] / 1000
     )
 
-    # Extend the raised_issues list with the skipped records
-    skipped_records.extend(raised_issues)
+    rake = 90  # Assume strike-slip
+    # Predict significant duration time from Afshari and Stewart (2016)
+    input_df = pd.DataFrame(
+        {
+            "mag": [pref_mag],
+            "rake": [rake],
+            "rrup": [r_hyp],
+            "vs30": [vs30],
+            "z1pt0": [z1p0],
+        }
+    )
+    result_df = wrapper.run_gmm(
+        constants.GMM.AS_16,
+        constants.TectType.ACTIVE_SHALLOW,
+        input_df,
+        "Ds595",
+    )
+    ds_mean = result_df["Ds595_mean"].values[0]
+    ds_std = result_df["Ds595_std_Total"].values[0]
 
-    # Get the station magnitudes
-    station_magnitudes = [
-        mag
-        for mag in event_cat.station_magnitudes
-        if mag.waveform_id.station_code == station.code
-    ]
+    deg = kilometers2degrees(r_epi)
 
-    for mseed in mseeds:
-        try:
-            # Check the data is not all 0's
-            if all([np.allclose(tr.data, 0) for tr in mseed]):
-                stats = mseed[0].stats
-                skipped_records.append(
-                    [
-                        f"{event_id}_{stats.station}_{stats.channel}_{stats.location}",
-                        "All 0's",
-                    ]
-                )
-                continue
-        except TypeError:
-            stats = mseed[0].stats
-            skipped_records.append(
-                [
-                    f"{event_id}_{stats.station}_{stats.channel}_{stats.location}",
-                    "TypeError when checking for all 0's",
-                ]
-            )
+    model = TauPyModel(model="iasp91")
 
-        # Calculate clip to determine if the record should be dropped
-        clip = filtering.get_clip_probability(pref_mag, r_hyp, mseed)
+    # Esitimate the P-wave travel time
+    # Loop through the priority phase list to find the first available P-wave arrival
+    priority_phase_list = config.get_value("priority_phase_list")
+    p_arrivals = []
+    for phase_list in priority_phase_list:
+        p_arrivals = model.get_travel_times(
+            source_depth_in_km=preferred_origin.depth / 1000,
+            distance_in_degree=deg,
+            phase_list=phase_list,
+        )
+        if p_arrivals:
+            break
 
-        # Check if the record should be dropped
-        if clip > threshold:
-            stats = mseed[0].stats
-            clipped_records.append(
-                [
-                    f"{event_id}_{stats.station}_{stats.channel}_{stats.location}",
-                    "Clipped",
-                ]
-            )
+    if p_arrivals:
+        ptime_est = preferred_origin.time + p_arrivals[0].time
 
-        # Create the directory structure for the given event
-        year = event_cat.origins[0].time.year
-        mseed_dir = file_structure.get_mseed_dir(main_dir, year, event_id)
+        # Create the station_extraction_table
+        station_extraction_table = pd.DataFrame(
+            {
+                "provider": [provider],
+                "net": [network.code],
+                "sta": [station.code],
+                "evid": [event_id],
+                "mag": [pref_mag],
+                "pref_mag_type": [pref_mag_type],
+                "r_hyp": [r_hyp],
+                "vs30": [vs30],
+                "z1p0": [z1p0],
+                "ds_mean": [ds_mean],
+                "ds_std": [ds_std],
+                "phase": [p_arrivals[0].name],
+                "ptime_est": [ptime_est],
+            }
+        )
 
-        # Write the mseed file
-        creation.write_mseed(mseed, event_id, station.code, mseed_dir)
-
-        for trace in mseed:
-            chan = trace.stats.channel
-            loc = trace.stats.location
-            # Find the station magnitude
-            # Ensures that the station codes matches and that if the channel code ends with Z then it makes
-            # sure that the station magnitude is for the Z channel, otherwise any that match with the first two
-            # characters of the channel code is sufficient
-            sta_mag = None
-            for mag in station_magnitudes:
-                if mag.waveform_id.channel_code[:2] == chan[:2]:
-                    sta_mag = mag
-                    if chan[-1] == "Z":
-                        break
-
-            if sta_mag:
-                sta_mag_mag = sta_mag.mag
-                sta_mag_type = sta_mag.station_magnitude_type
-                amp = next(
-                    (
-                        amp
-                        for amp in event_cat.amplitudes
-                        if amp.resource_id == sta_mag.amplitude_id
-                    ),
-                    None,
-                )
-            else:
-                sta_mag_mag = None
-                sta_mag_type = pref_mag_type
-                amp = None
-
-            # Get the amp values
-            amp_amp = amp.generic_amplitude if amp else None
-            amp_unit = amp.unit if amp and "unit" in amp else None
-
-            mag_id = f"{event_id}m{len(sta_mag_line) + 1}"
-            sta_mag_line.append(
-                [
-                    mag_id,
-                    network.code,
-                    station.code,
-                    loc,
-                    chan,
-                    event_id,
-                    sta_mag_mag,
-                    sta_mag_type,
-                    "uncorrected",
-                    amp_amp,
-                    amp_unit,
-                ]
-            )
-    return sta_mag_line, skipped_records, clipped_records
+        return station_extraction_table, pd.DataFrame()
+    else:
+        print(
+            f"No phase arrivals found for {network.code}.{station.code} at event {event_id}"
+        )
+        skipped_reason = pd.DataFrame(
+            {
+                "record_id": [f"{event_id}_{station.code}"],
+                "skipped_reason": ["No P-wave arrival estimate found"],
+            }
+        )
+        return pd.DataFrame(), skipped_reason
 
 
 def fetch_event_data(
     event_id: str,
-    main_dir: Path,
-    real_time: bool,
+    event_cat: Event,
     inventory: Inventory,
     site_table: pd.DataFrame,
     mw_rrup_data: np.ndarray,
-    only_sites: list[str] = None,
-    only_record_ids: pd.DataFrame = None,
+    only_sites: list[str] | None = None,
+    only_record_ids: pd.DataFrame | None = None,
     n_procs: int = 1,
 ):
     """
-    Fetch the event data from the geonet client to form the event and magnitude dataframes
+    Fetch the event data from the geonet client to form the event and station_extraction dataframes
 
     Parameters
     ----------
     event_id : str
         The event id to fetch the data for
-    main_dir : Path
-        The main directory of the NZGMDB results (Highest level directory)
-    real_time : bool
-        If the function is being used in real time use a different client
+    event_cat : Event
+        The event catalogue to fetch the data from
     inventory : Inventory
         The inventory of the stations from all networks to extract the stations from
     site_table : pd.DataFrame
@@ -493,22 +475,12 @@ def fetch_event_data(
     EventData
         The parsed event data.
     """
-    # Get the catalogue information
-    # Set constants
-    config = cfg.Config()
-    if real_time:
-        client_NZ = FDSN_Client(base_url=config.get_value("real_time_url"))
-    else:
-        # Get Station Information from geonet clients
-        client_NZ = FDSN_Client("GEONET")
-    cat = client_NZ.get_events(eventid=event_id)
-    event_cat = cat[0]
-
     # Get the event line
     event_line = fetch_event_line(event_cat, event_id)
+    station_extraction_table = pd.DataFrame()
+    skipped_records = pd.DataFrame()
 
     if event_line is not None:
-
         # Get Networks / Stations within a certain radius of the event
         inv_sub_sta = get_stations_within_radius(event_cat, mw_rrup_data, inventory)
 
@@ -526,7 +498,7 @@ def fetch_event_data(
                 only_record_ids["record_id"].str.contains(f"^{event_id}_")
             ]
             if event_only_record_ids.empty:
-                return [], [], [], []
+                return EventData(None, pd.DataFrame(), pd.DataFrame())
             filtered_stations = [
                 (network, station)
                 for network, station in filtered_stations
@@ -534,59 +506,65 @@ def fetch_event_data(
                     event_only_record_ids["record_id"].str.contains(f"_{station.code}_")
                 ].empty
             ]
-        else:
-            event_only_record_ids = None
+
+        # Get the providers for the networks from the config file
+        config = cfg.Config()
+        network_providers = {}
+        for provider_networks in (
+            config.get_value("main_providers_networks"),
+            config.get_value("tmp_array_providers_networks"),
+        ):
+            for provider, networks in provider_networks.items():
+                for network in networks:
+                    network_providers.setdefault(network, provider)
 
         if n_procs > 1:
-            with mp.Pool(n_procs) as pool:
+            with mp.get_context("forkserver").Pool(n_procs) as pool:
                 results = pool.starmap(
                     functools.partial(
-                        fetch_sta_mag_line,
-                        event_cat=event_cat,
+                        fetch_sta_extraction,
+                        preferred_origin=get_preferred_origin_magnitude(event_cat)[0],
                         event_id=event_id,
-                        main_dir=main_dir,
-                        client_NZ=client_NZ,
                         pref_mag=event_line[7],
                         pref_mag_type=event_line[8],
                         site_table=site_table,
-                        only_record_ids=event_only_record_ids,
                     ),
-                    [(station, network) for network, station in filtered_stations],
+                    [
+                        (station, network, network_providers.get(network.code))
+                        for network, station in filtered_stations
+                    ],
                 )
         else:
             results = [
-                fetch_sta_mag_line(
+                fetch_sta_extraction(
                     station,
                     network,
-                    event_cat,
+                    network_providers.get(network.code),
+                    get_preferred_origin_magnitude(event_cat)[0],
                     event_id,
-                    main_dir,
-                    client_NZ,
                     event_line[7],
                     event_line[8],
                     site_table,
-                    event_only_record_ids,
                 )
                 for network, station in filtered_stations
             ]
 
-        sta_mag_lines, skipped_records, clipped_records = [], [], []
-        for sta_mag_line, new_skipped_records, new_clipped_records in results:
-            sta_mag_lines.extend(sta_mag_line)
-            skipped_records.extend(new_skipped_records)
-            clipped_records.extend(new_clipped_records)
+        # Concat the results for the station extraction table
+        if results:
+            station_extraction_results, skipped_records = zip(*results)
+            station_extraction_table = pd.concat(
+                station_extraction_results, ignore_index=True
+            )
+            skipped_records = pd.concat(skipped_records, ignore_index=True)
 
-    else:
-        sta_mag_lines, skipped_records, clipped_records = None, None, None
-
-    return EventData(event_line, sta_mag_lines, skipped_records, clipped_records)
+    return EventData(event_line, station_extraction_table, skipped_records)
 
 
 def process_batch(
     batch_events: np.ndarray[str],
     batch_index: int,
     main_dir: Path,
-    real_time: bool,
+    client_NZ: FDSN_Client,
     inventory: Inventory,
     site_table: pd.DataFrame,
     mw_rrup_data: np.ndarray,
@@ -606,8 +584,8 @@ def process_batch(
         The index of the current batch
     main_dir : Path
         The main directory of the NZGMDB results (Highest level directory)
-    real_time : bool
-        If the function is being used in real time use a different client
+    client_NZ : FDSN_Client
+        The geonet client to fetch the data from New Zealand
     inventory : Inventory
         The inventory of the stations from all networks to extract the stations from
     site_table : pd.DataFrame
@@ -623,13 +601,17 @@ def process_batch(
     mp_sites : bool (optional)
         Whether to multiprocess over sites (when not using mp over events)
     """
+    # Get the catalogue information
+    catalog_dict = {
+        event_id: client_NZ.get_events(eventid=event_id)[0] for event_id in batch_events
+    }
+
     # Fetch results
     if mp_sites:
         results = [
             fetch_event_data(
                 event_id,
-                main_dir,
-                real_time,
+                catalog_dict[event_id],
                 inventory,
                 site_table,
                 mw_rrup_data,
@@ -640,12 +622,10 @@ def process_batch(
             for event_id in batch_events
         ]
     else:
-        with mp.Pool(n_procs) as p:
-            results = p.map(
+        with mp.get_context("forkserver").Pool(n_procs) as p:
+            results = p.starmap(
                 functools.partial(
                     fetch_event_data,
-                    main_dir=main_dir,
-                    real_time=real_time,
                     inventory=inventory,
                     site_table=site_table,
                     mw_rrup_data=mw_rrup_data,
@@ -653,23 +633,21 @@ def process_batch(
                     only_record_ids=only_record_ids,
                     n_procs=1,
                 ),
-                batch_events,
+                [(event_id, catalog_dict[event_id]) for event_id in batch_events],
             )
 
     # Extract the results
-    event_data, sta_mag_data, skipped_records, clipped_records = [], [], [], []
+    event_data, station_extraction_data, skipped_records = [], [], []
     for result in results:
         (
             finished_event_data,
-            finished_sta_mag_data,
+            finished_sta_extraction_data,
             finished_skipped_records,
-            finished_clipped_records,
         ) = result
         if finished_event_data is not None:
             event_data.append(finished_event_data)
-            sta_mag_data.extend(finished_sta_mag_data)
-            skipped_records.extend(finished_skipped_records)
-            clipped_records.extend(finished_clipped_records)
+            station_extraction_data.append(finished_sta_extraction_data)
+            skipped_records.append(finished_skipped_records)
 
     # Create the output directory for the batch files
     flatfile_dir = file_structure.get_flatfile_dir(main_dir)
@@ -705,53 +683,21 @@ def process_batch(
         batch_dir / f"earthquake_source_table_{batch_index}.csv", index=False
     )
 
-    if len(sta_mag_data) > 0:
-        sta_mag_df = pd.DataFrame(
-            sta_mag_data,
-            columns=[
-                "magid",
-                "net",
-                "sta",
-                "loc",
-                "chan",
-                "evid",
-                "mag",
-                "mag_type",
-                "mag_corr_method",
-                "amp",
-                "amp_unit",
-            ],
+    # Combine the station extraction dataframes
+    if station_extraction_data:
+        station_extraction_df = pd.concat(station_extraction_data, ignore_index=True)
+        # Save the station extraction table
+        station_extraction_df.to_csv(
+            batch_dir / f"station_extraction_table_{batch_index}.csv", index=False
         )
-    else:
-        sta_mag_df = pd.DataFrame()
 
-    sta_mag_df.to_csv(
-        batch_dir / f"station_magnitude_table_{batch_index}.csv", index=False
-    )
-
-    if len(skipped_records) > 0:
-        # Create the skipped records df
-        skipped_records_df = pd.DataFrame(
-            skipped_records, columns=["skipped_records", "reason"]
+    if skipped_records:
+        # Combine the skipped records dataframes
+        skipped_records_df = pd.concat(skipped_records, ignore_index=True)
+        # Save the skipped records
+        skipped_records_df.to_csv(
+            batch_dir / f"skipped_records_{batch_index}.csv", index=False
         )
-    else:
-        skipped_records_df = pd.DataFrame()
-
-    skipped_records_df.to_csv(
-        batch_dir / f"geonet_skipped_records_{batch_index}.csv", index=False
-    )
-
-    if len(clipped_records) > 0:
-        # Create the clipped records df
-        clipped_records_df = pd.DataFrame(
-            clipped_records, columns=["record_id", "reason"]
-        )
-    else:
-        clipped_records_df = pd.DataFrame()
-
-    clipped_records_df.to_csv(
-        batch_dir / f"geonet_clipped_records_{batch_index}.csv", index=False
-    )
 
 
 def download_earthquake_data(
@@ -848,6 +794,7 @@ def parse_geonet_information(
     only_record_ids_ffp: Path = None,
     real_time: bool = False,
     mp_sites: bool = False,
+    add_tmp_arrays: bool = False,
 ):
     """
     Read the geonet information and manage the fetching of more data to create the mseed files
@@ -874,6 +821,8 @@ def parse_geonet_information(
         If the function is being used in real time use a different client, default is False
     mp_sites : bool (optional)
         Whether to multiprocess over sites (when not using mp over events)
+    add_tmp_arrays : bool (optional)
+        Whether to add temporary array stations to the inventory, default is False
     """
     if only_record_ids_ffp:
         # Read the only record ids file
@@ -897,16 +846,18 @@ def parse_geonet_information(
             event_ids = only_event_ids
         only_record_ids = None
 
-    # Set constants
     config = cfg.Config()
-    channel_codes = ",".join(config.get_value("channel_codes"))
-
+    # Channel level so stations are only selected if a channel was active at the event time
     if real_time:
+        inventory = inventory_xml.get_provider_inventory(
+            real_time=True, level="channel"
+        )
         client_NZ = FDSN_Client(base_url=config.get_value("real_time_url"))
     else:
-        # Get Station Information from geonet clients
+        inventory = inventory_xml.get_full_inventory(
+            add_tmp_arrays=add_tmp_arrays, level="channel"
+        )
         client_NZ = FDSN_Client("GEONET")
-    inventory = client_NZ.get_stations(channel=channel_codes, level="response")
 
     # Get the rrup data
     mw_rrup_data = np.loadtxt(NZGMDB_DATA.fetch("Mw_rrup.txt"))
@@ -932,7 +883,7 @@ def parse_geonet_information(
                 batch,
                 index,
                 main_dir,
-                real_time,
+                client_NZ,
                 inventory,
                 site_table,
                 mw_rrup_data,
@@ -942,11 +893,10 @@ def parse_geonet_information(
                 mp_sites,
             )
 
-    # Combine all the event and sta_mag dataframes
+    # Combine all the event and station_extraction dataframes
     event_dfs = []
-    sta_mag_dfs = []
+    station_extraction_dfs = []
     skipped_records_dfs = []
-    clipped_records_dfs = []
 
     for file in batch_dir.iterdir():
         if "earthquake_source_table" in file.stem:
@@ -954,54 +904,80 @@ def parse_geonet_information(
                 event_dfs.append(pd.read_csv(file))
             except EmptyDataError:
                 print(f"Warning: {file} is empty or has no valid columns to parse.")
-        elif "station_magnitude_table" in file.stem:
+        elif "station_extraction_table" in file.stem:
             try:
-                sta_mag_dfs.append(pd.read_csv(file))
+                station_extraction_dfs.append(pd.read_csv(file))
             except EmptyDataError:
                 print(f"Warning: {file} is empty or has no valid columns to parse.")
-        elif "geonet_skipped_records" in file.stem:
+        elif "skipped_records" in file.stem:
             try:
                 skipped_records_dfs.append(pd.read_csv(file))
             except EmptyDataError:
                 print(f"Warning: {file} is empty or has no valid columns to parse.")
-        elif "geonet_clipped_records" in file.stem:
-            try:
-                clipped_records_dfs.append(pd.read_csv(file))
-            except EmptyDataError:
-                print(f"Warning: {file} is empty or has no valid columns to parse.")
+                skipped_records_dfs.append(pd.DataFrame())
 
-    if not sta_mag_dfs:
+    if not station_extraction_dfs:
         raise custom_errors.NoStationsError(
             "No station magnitude data was found, please check the origin of the earthquake"
         )
 
     event_df = pd.concat(event_dfs, ignore_index=True)
-    sta_mag_df = pd.concat(sta_mag_dfs, ignore_index=True)
-    skipped_records_df = (
-        pd.concat(skipped_records_dfs, ignore_index=True)
-        if skipped_records_dfs
-        else pd.DataFrame()
-    )
-    clipped_records_df = (
-        pd.concat(clipped_records_dfs, ignore_index=True)
-        if clipped_records_dfs
-        else pd.DataFrame()
-    )
+    station_extraction_table = pd.concat(station_extraction_dfs, ignore_index=True)
+    skipped_records = pd.concat(skipped_records_dfs, ignore_index=True)
 
     # Save the dataframes
     event_df.to_csv(
         flatfile_dir / file_structure.PreFlatfileNames.EARTHQUAKE_SOURCE_TABLE_GEONET,
         index=False,
     )
-    sta_mag_df.to_csv(
-        flatfile_dir / file_structure.PreFlatfileNames.STATION_MAGNITUDE_TABLE_GEONET,
+    station_extraction_table.to_csv(
+        flatfile_dir / file_structure.PreFlatfileNames.STATION_EXTRACTION_TABLE_GEONET,
         index=False,
     )
-    skipped_records_df.to_csv(
+    skipped_records.to_csv(
         flatfile_dir / file_structure.SkippedRecordFilenames.GEONET_SKIPPED_RECORDS,
         index=False,
     )
-    clipped_records_df.to_csv(
-        flatfile_dir / file_structure.SkippedRecordFilenames.CLIPPED_RECORDS,
-        index=False,
+
+
+def fetch_quake(event_id: str) -> dict:
+    """
+    Fetch the latest location, magnitude and quality of an event from the GeoNet quake API.
+
+    Parameters
+    ----------
+    event_id : str
+        GeoNet event/public ID.
+
+    Returns
+    -------
+    dict
+        The mag, lat, lon, depth, quality, locality and origin_time (UTC datetime)
+        of the event, matching the slack.format_event_summary arguments.
+
+    Raises
+    ------
+    ValueError
+        If the event is not in the GeoNet quake API.
+    """
+    response = requests.get(
+        f"{cfg.Config().get_url('geonet_quake_api_url')}/{event_id}",
+        headers={"Accept": "application/vnd.geo+json;version=2"},
+        timeout=GEONET_API_TIMEOUT_S,
     )
+    response.raise_for_status()
+    features = response.json()["features"]
+    if not features:
+        raise ValueError(f"Event {event_id} not found in the GeoNet quake API")
+    feature = features[0]
+    properties = feature["properties"]
+
+    return {
+        "mag": properties["magnitude"],
+        "lat": feature["geometry"]["coordinates"][1],
+        "lon": feature["geometry"]["coordinates"][0],
+        "depth": properties["depth"],
+        "quality": properties["quality"],
+        "locality": properties.get("locality"),
+        "origin_time": pd.to_datetime(properties["time"], utc=True).to_pydatetime(),
+    }

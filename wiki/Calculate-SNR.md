@@ -14,6 +14,14 @@ python -m nzgmdb.scripts.run_nzgmdb calculate-snr <main_dir>
 
 - **<main_dir>** is the top-level output directory where NZGMDB stores its results.
 
+Options:
+- `--phase-table-path`: Phase arrival table to use (default: `flatfiles/phase_arrival_table_all.csv`)
+- `--meta-output-dir`: Directory for the metadata and skipped records (default: `flatfiles/`)
+- `--snr-fas-output-dir`: Directory for the SNR / FAS files (default: `snr_fas/`)
+- `--n-procs`: Number of processes to use (default: 1)
+- `--batch-size`: Records per checkpointed batch (default: 5000)
+- `--bypass-records-ffp`: Bypass records file with custom P-wave values
+
 Example:
 ```bash
 python -m nzgmdb.scripts.run_nzgmdb calculate-snr nzgmdb_output/
@@ -30,7 +38,7 @@ nzgmdb_output/snr_fas/year/event_id/evid_station_channel_location_snr_fas.csv
 ## 📋 Prerequisites
 
 The Calculate SNR step requires the following inputs from previous pipeline steps:
-- **[Parse Geonet](https://github.com/ucgmsim/nzgmdb/wiki/Parse-Geonet)** (generates MSEED files in the waveforms directory)
+- **[Waveform Extraction](https://github.com/ucgmsim/nzgmdb/wiki/Waveform-Extraction)** (generates MSEED files in the waveforms directory)
 - **[Phase Arrival](https://github.com/ucgmsim/nzgmdb/wiki/Phase-Arrival)** (produces phase arrival table with P-wave arrival times)
 
 ---
@@ -50,7 +58,7 @@ Raw MSEED files undergo the following preprocessing steps:
 1. **Demean and detrend** - Remove offset and linear trends
 2. **Taper** - Apply 5% cosine taper to both ends
 3. **Zero padding** - Add 5 seconds of zeros at start and end
-4. **Remove instrument response** - Apply sensitivity correction using station inventory
+4. **Remove instrument response** - Remove instrument response using station metadata
 5. **Rotate components** - Rotate horizontal components to North-East-Vertical (NEZ)
 6. **Gravity normalisation** - Divide acceleration data by the acceleration due to gravity (9.81 m/s²)
 
@@ -74,7 +82,7 @@ The core SNR calculation follows these steps:
 #### Signal Processing
 1. Apply **Tukey taper** (5% alpha) to both signal and noise windows separately
 2. Calculate **Fourier Amplitude Spectra (FAS)** for signal and noise
-3. Apply **Konno-Ohmachi smoothing** with bandwidth parameter b = 40
+3. Apply **Konno-Ohmachi smoothing** with bandwidth parameter b = 188.5 (`ko_bandwidth`, matching NGA-West3)
 4. **Interpolate** FAS values to the common frequency vector
 5. Set values to **NaN** for frequencies above Nyquist frequency (sample_rate / 2)
 
@@ -92,7 +100,7 @@ Key configuration values from `config.yaml`:
 | `common_frequency_start` | 0.01318257 | Start frequency for common vector (Hz) |
 | `common_frequency_end` | 100 | End frequency for common vector (Hz) |
 | `common_frequency_num` | 389 | Number of frequency points |
-| `ko_bandwidth` | 40 | Konno-Ohmachi smoothing bandwidth |
+| `ko_bandwidth` | 188.5 | Konno-Ohmachi smoothing bandwidth (NGA-West3) |
 | `g` | 9.81 | Gravitational acceleration (m/s²) |
 | `taper_fraction` | 0.05 | Fraction for Tukey taper |
 | `zero_padding_time` | 5 | Zero padding duration (seconds) |
@@ -136,10 +144,17 @@ Additional output files are generated in the `flatfiles/` directory:
   - Sampling information (npts, delta, starttime, endtime)
 
 - **`snr_skipped_records.csv`**: Documents failed records with reasons:
+  - "Invalid mseed file"
   - "Failed to find inventory information"
-  - "Failed to find Ko matrix"  
+  - "Failed to remove sensitivity"
+  - "File did not contain 3 components"
+  - "Failed to rotate the data"
+  - "Invalid trace length from mseed file"
+  - "Unable to differentiate record"
+  - "Failed to demean and detrend the data"
+  - "No P-wave found in phase arrival table"
+  - "TP not in waveform bounds"
   - "Noise was less than 1 second"
-  - "P-wave arrival not found"
 
 ---
 
