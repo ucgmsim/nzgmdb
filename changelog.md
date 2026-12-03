@@ -1,6 +1,6 @@
 # NZGMDB Changelog
 
-## Version 4.4 - Feb 26 **2000-01-01 to 2025-12-31**
+## Version 4.4 - Dec 26 **2000-01-01 to 2025-12-31**
 * Adding Broadband data (HH, BH) to the database
 * New Quality Filter to remove Broadband data during certain time periods due to sensitivity issues
 * New Quality Filter to compare against an empirical GMPE (Atkinson 2022) to remove significant outliers
