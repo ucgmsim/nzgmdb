@@ -3,7 +3,7 @@ requires = ["setuptools", "setuptools-scm"]
 build-backend = "setuptools.build_meta"
 
 [project]
-name = "NZGMDB"
+name = "nzgmdb"
 authors = [
     {name = "QuakeCoRE" },
 ]
@@ -14,6 +14,15 @@ dynamic = ["version", "dependencies"]
 
 [tool.setuptools.dynamic]
 dependencies = {file = ["requirements.txt"]}
+
+[project.urls]
+Homepage = "https://github.com/ucgmsim/nzgmdb"
+
+[tool.setuptools_scm]
+
+[tool.setuptools.packages.find]
+where = ["."]
+include = ["nzgmdb*"]
 
 [tool.ruff.lint]
 # Pin the base rule set so newer ruff versions (which widen the defaults) don't change CI results

@@ -1,27 +1,27 @@
-typer>0.12.3
-pandas
-numpy>=2.0
-obspy
-mseedlib
-# Upper bound only because hik/puy_focmec.npy hold RBFInterpolators pickled with an older scipy (unloadable from 1.17)
-scipy>=1.16,<1.17
-requests
-fiona
-region-geo>=2026.11.1
-pyproj
-pyyaml
-shapely>=2.0
-gmprocess
-h5py
-pooch
-matplotlib
-rasterio
-oq_wrapper>=2025.12.3,
-# Upper bound only because velocity_modelling still imports qcore.point_in_polygon (removed in 2026.10.1)
-qcore-utils>=2025.12.1,<2026.10.1
-source_modelling>=2025.12.1,
-openquake.engine==3.24.1,
-im-calculation>=2026.11.2,
-# Upper bound only because 2026.7.1+ fails the NZCVM threshold nz check for every station (ucgmsim/velocity_modelling#60)
-velocity-modelling>=2026.4.1,<2026.7.1
-cmt-solutions>=2026.11.02
+typer==0.29.3
+pandas==2.3.3
+numpy==2.5.5
+obspy==1.5.2
+mseedlib==0.0.10
+# Held below 1.17 because hik/puy_focmec.npy hold RBFInterpolators pickled with an older scipy (unloadable from 1.17)
+scipy==1.16.3
+requests==2.34.2
+fiona==1.10.1
+region-geo==2026.12.1
+pyproj==3.8.0
+pyyaml==6.0.4
+shapely==2.2.0
+gmprocess==2.7.0
+h5py==3.16.0
+pooch==1.9.0
+matplotlib==3.11.2
+rasterio==1.5.2
+oq-wrapper==2026.10.1
+# Held below 2026.10.1 because velocity_modelling still imports qcore.point_in_polygon (removed in 2026.10.1)
+qcore-utils==2026.8.2
+source-modelling==2026.11.4
+openquake-engine==3.24.1
+im-calculation==2026.11.3
+# Held below 2026.7.1 because 2026.7.1+ fails the NZCVM threshold nz check for every station (ucgmsim/velocity_modelling#60)
+velocity-modelling==2026.4.1
+cmt-solutions==2026.11.3
