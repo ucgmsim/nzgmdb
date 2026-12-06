@@ -51,7 +51,20 @@ PhaseNet is a convolutional neural network that processes three-component seismi
 - **Normalisation**: Each component is demeaned and divided by its standard deviation over the whole record
 - **Processing**: The model outputs probability time series for P and S wave arrivals
 - **Model**: `nzgmdb/phase_arrival/phasenet_numpy.py` with weights in `phasenet2018.npz` (1 MB). Batch norm is folded into the convolutions and TensorFlow 'same' padding is reproduced, so results match the original TensorFlow model
-- **Peak Detection**: P and S wave arrival times are determined by finding the maximum probability values
+- **Picking**: see *P and S Wave Picking* below
+
+### 🔹 P and S Wave Picking
+The P pick is guided by the theoretical P arrival (`ptime_est`, TauP iasp91 from the catalogue origin) saved in `station_extraction_table_geonet.csv` by the GeoNet step. This follows the TauP screening used for automated relocation, with a fallback so every record still gets a pick:
+
+1. **Candidates**: local P-probability peaks ≥ 0.3, ignoring the first and last 1 s of the record (PhaseNet often gives a false P peak at the record start)
+2. **Nearest to `ptime_est`**: the candidate closest to `ptime_est` within ±5 s is taken, ties going to the higher probability (`p_wave_source = phasenet`)
+3. **Weaker signal**: if no candidate is within ±5 s, the highest P probability inside the ±5 s window is used if ≥ 0.1 (`phasenet_low_prob`)
+4. **Theoretical arrival**: otherwise `ptime_est` itself is used (`ptime_est`)
+5. **No `ptime_est`** (e.g. records without a GeoNet extraction row): the first candidate peak, or the highest masked probability (`phasenet_first_peak`)
+
+The S pick is the highest S probability after the P pick.
+
+Against GeoNet manual picks on a 2,952-record test subset, this cut gross P errors (> 3 s) from 12.7 % (highest P probability) to 1.2 %. The previous behaviour can be restored with `phase_pick_method: argmax` in `nzgmdb/config/config.yaml` (`p_wave_source = phasenet_argmax`). Bypass records keep their given times (`bypass`).
 
 ### 🔹 Probability Series Storage
 - P and S wave probability time series are saved in HDF5 format (`prob_series.h5`)
@@ -88,7 +101,8 @@ Contains phase picking results for all successfully processed records:
 | `record_id`        | Unique identifier for the seismic record                 |
 | `p_wave_ix`        | Sample index of P wave arrival                           |
 | `p_wave_datetime`  | UTC datetime of P wave arrival                           |
-| `p_wave_prob`      | PhaseNet confidence probability for P wave pick          |
+| `p_wave_prob`      | PhaseNet P probability at the P wave pick                |
+| `p_wave_source`    | Where the P pick came from: `phasenet`, `phasenet_low_prob`, `ptime_est`, `phasenet_first_peak`, `phasenet_argmax` or `bypass` |
 | `s_wave_ix`        | Sample index of S wave arrival                           |
 | `s_wave_datetime`  | UTC datetime of S wave arrival                           |
 | `s_wave_prob`      | PhaseNet confidence probability for S wave pick          |
@@ -122,6 +136,7 @@ The optional `bypass_records_ffp` parameter allows you to specify custom P-wave 
 - **MSEED files**: Waveform data must be downloaded and available in the directory structure
 - **Three-component data**: Records must contain vertical, north-south, and east-west components
 - **Earthquake source table**: Required for merging event datetime information (After Tectonic Domain Step)
+- **Station extraction table** (`station_extraction_table_geonet.csv`): Provides `ptime_est` to guide the P pick (without it, picks fall back to the first PhaseNet peak)
 
 ---
 

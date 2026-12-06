@@ -21,6 +21,8 @@ def process_batch(
     bypass_records_ffp: Path | None = None,
     xml_dir: Path | None = None,
     geonet_networks: list[str] | None = None,
+    station_extraction_ffp: Path | None = None,
+    pick_method: str = "ptime_est",
 ):
     """
     Process a single subfolder: run PhaseNet over mseeds.
@@ -35,6 +37,10 @@ def process_batch(
         The path to the station xml files. Used for reducing FDSN calls that require station information.
     geonet_networks : list[str], optional
         Networks that can fall back to the GeoNet FDSN when no station xml is saved.
+    station_extraction_ffp : Path, optional
+        Station extraction table with the theoretical P arrival (ptime_est) used to guide the pick.
+    pick_method : str, optional
+        "ptime_est" (default) or "argmax", see run_phasenet.pick_phases.
 
     Raises
     ------
@@ -53,7 +59,13 @@ def process_batch(
 
     # Run PhaseNet in-process over the mseeds for the subfolder
     run_phasenet.run_phasenet(
-        batch_txt, output_dir, bypass_records_ffp, xml_dir, geonet_networks
+        batch_txt,
+        output_dir,
+        bypass_records_ffp,
+        xml_dir,
+        geonet_networks,
+        station_extraction_ffp,
+        pick_method,
     )
 
     # Check that the output phase_arrival_table exists
@@ -119,7 +131,18 @@ def generate_phase_arrival_table(
         pending_batches.append((batch, out_dir))
 
     # GeoNet networks can fall back to FDSN for inventory when no station xml is saved
-    geonet_networks = cfg.Config().get_value("main_providers_networks")["GEONET"]
+    config = cfg.Config()
+    geonet_networks = config.get_value("main_providers_networks")["GEONET"]
+
+    # Theoretical P arrivals (ptime_est) from the station extraction step guide the P pick
+    pick_method = config.get_value("phase_pick_method")
+    station_extraction_ffp = (
+        flatfile_dir / file_structure.PreFlatfileNames.STATION_EXTRACTION_TABLE_GEONET
+    )
+    if pick_method == "ptime_est" and not station_extraction_ffp.exists():
+        print(
+            f"No {station_extraction_ffp.name} found, P picks fall back to the first PhaseNet peak"
+        )
 
     if not pending_batches:
         print("All batches already have a phase arrival table; nothing to run.")
@@ -132,6 +155,8 @@ def generate_phase_arrival_table(
                     bypass_records_ffp=bypass_records_ffp,
                     xml_dir=xml_dir,
                     geonet_networks=geonet_networks,
+                    station_extraction_ffp=station_extraction_ffp,
+                    pick_method=pick_method,
                 ),
                 pending_batches,
             )

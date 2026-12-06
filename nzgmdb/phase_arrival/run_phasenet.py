@@ -87,11 +87,63 @@ def predict_probs(input_data: np.ndarray) -> np.ndarray:
     return _PHASENET_MODEL.predict(phasenet_numpy.normalise(input_data[0]))[np.newaxis]
 
 
+PICK_METHODS = ("ptime_est", "argmax")
+
+
+def pick_phases(
+    probs: np.ndarray, p_ref_time: float | None = None, pick_method: str = "ptime_est"
+) -> tuple[int, int, str]:
+    """
+    Pick the P and S wave indices from 100 Hz PhaseNet probabilities
+
+    Parameters
+    ----------
+    probs : np.ndarray
+        Noise, P and S probabilities at 100 Hz. Shape (n_samples, 3)
+    p_ref_time : float, optional
+        Reference (theoretical) P arrival in seconds from the record start, by default None
+    pick_method : str, optional
+        "ptime_est" picks the PhaseNet peak nearest the reference arrival (see
+        phasenet_numpy.pick_p_wave) and the S-wave after it. "argmax" takes the highest
+        P and S probabilities (the pre-4p4 behaviour), by default "ptime_est"
+
+    Returns
+    -------
+    int
+        P-wave index at 100 Hz
+    int
+        S-wave index at 100 Hz
+    str
+        P-wave pick source, one of the phasenet_numpy.PickSource labels
+
+    Raises
+    ------
+    ValueError
+        If the pick method is not known.
+    """
+    if pick_method == "argmax":
+        return (
+            int(np.argmax(probs[:, 1])),
+            int(np.argmax(probs[:, 2])),
+            phasenet_numpy.PickSource.PHASENET_ARGMAX,
+        )
+    if pick_method != "ptime_est":
+        raise ValueError(
+            f"Unknown pick_method {pick_method}, use one of {PICK_METHODS}"
+        )
+    ref_ix = None if p_ref_time is None else p_ref_time * 100
+    p_wave_ix, p_source = phasenet_numpy.pick_p_wave(probs[:, 1], ref_ix)
+    s_wave_ix = phasenet_numpy.pick_s_wave(probs[:, 2], p_wave_ix)
+    return p_wave_ix, s_wave_ix, p_source
+
+
 def run_phase_net(
     input_data: np.ndarray,
     dt: float,
     t: np.ndarray = None,
     return_prob_series: bool = False,
+    p_ref_time: float | None = None,
+    pick_method: str = "ptime_est",
 ):
     """
     Uses PhaseNet to get the p- & s-wave pick
@@ -106,6 +158,10 @@ def run_phase_net(
         The time vector of the input data, by default None
     return_prob_series : bool, optional
         Whether to return the probability series, by default False
+    p_ref_time : float, optional
+        Reference (theoretical) P arrival in seconds from the record start, by default None
+    pick_method : str, optional
+        "ptime_est" (default) or "argmax", see pick_phases
 
     Returns
     -------
@@ -113,6 +169,16 @@ def run_phase_net(
         The p-wave index
     int: s_wave_ix
         The s-wave index
+    np.ndarray: p_prob_series
+        The p-wave probability series at 100 Hz (only if return_prob_series)
+    np.ndarray: s_prob_series
+        The s-wave probability series at 100 Hz (only if return_prob_series)
+    float: p_prob
+        The p-wave probability at the pick (only if return_prob_series)
+    float: s_prob
+        The s-wave probability at the pick (only if return_prob_series)
+    str: p_source
+        Where the p-wave pick came from (only if return_prob_series)
     """
     # Only supports a single record
     assert input_data.shape[0] == 1
@@ -120,8 +186,8 @@ def run_phase_net(
     t = t if t is not None else np.arange(input_data.shape[1]) * dt
 
     # Have to re-sample
-    if not np.isclose(dt, 1 / 100):
-        dt_new = 1 / 100
+    dt_new = 1 / 100
+    if not np.isclose(dt, dt_new):
         t_new = np.arange(t.max() / dt_new) * dt_new
         input_resampled = np.full((1, t_new.shape[0], 3), np.nan)
         input_resampled[0, :, 0] = np.interp(t_new, t, input_data[0, :, 0])
@@ -129,23 +195,30 @@ def run_phase_net(
         input_resampled[0, :, 2] = np.interp(t_new, t, input_data[0, :, 2])
 
         assert not np.any(np.isnan(input_resampled))
+    else:
+        input_resampled = input_data
 
-        probs = predict_probs(input_resampled)
-        p_wave_ix, s_wave_ix = np.argmax(probs[0, :, 1]), np.argmax(probs[0, :, 2])
+    probs = predict_probs(input_resampled)[0]
+    p_wave_ix, s_wave_ix, p_source = pick_phases(probs, p_ref_time, pick_method)
 
-        # Get the probability of the p and s wave
-        p_prob, s_prob = probs[0, p_wave_ix, 1], probs[0, s_wave_ix, 2]
+    # Get the probability of the p and s wave
+    p_prob, s_prob = probs[p_wave_ix, 1], probs[s_wave_ix, 2]
 
-        # Adjust for original dt
+    # Adjust for original dt
+    if not np.isclose(dt, dt_new):
         p_wave_ix = int(np.round((dt_new / dt) * p_wave_ix))
         s_wave_ix = int(np.round((dt_new / dt) * s_wave_ix))
-    else:
-        probs = predict_probs(input_data)
-        p_wave_ix, s_wave_ix = np.argmax(probs[0, :, 1]), np.argmax(probs[0, :, 2])
-        p_prob, s_prob = probs[0, p_wave_ix, 1], probs[0, s_wave_ix, 2]
 
     if return_prob_series:
-        return p_wave_ix, s_wave_ix, probs[0, :, 1], probs[0, :, 2], p_prob, s_prob
+        return (
+            p_wave_ix,
+            s_wave_ix,
+            probs[:, 1],
+            probs[:, 2],
+            p_prob,
+            s_prob,
+            p_source,
+        )
 
     return p_wave_ix, s_wave_ix
 
@@ -156,6 +229,8 @@ def process_mseed(
     bypass_row: pd.Series | None = None,
     xml_dir: Path | None = None,
     geonet_networks: list[str] | None = None,
+    ptime_est: UTCDateTime | None = None,
+    pick_method: str = "ptime_est",
 ):
     """
     Process an mseed file and return the phase arrival data.
@@ -173,6 +248,10 @@ def process_mseed(
     geonet_networks : list[str], optional
         Networks that can fall back to the GeoNet FDSN when no station xml is saved, by default None
         Other networks (temporary arrays) must use the saved station xml
+    ptime_est : UTCDateTime, optional
+        Theoretical P arrival (from the station extraction table) used to guide the pick, by default None
+    pick_method : str, optional
+        "ptime_est" (default) or "argmax", see pick_phases
 
     Returns
     -------
@@ -329,12 +408,23 @@ def process_mseed(
             return None, skipped_record
 
     try:
-        p_wave_ix, s_wave_ix, p_prob_series, s_prob_series, p_prob, s_prob = (
-            run_phase_net(
-                np.stack([trace.data for trace in mseed], axis=1)[np.newaxis, ...],
-                mseed[0].stats["delta"],
-                return_prob_series=True,
-            )
+        p_ref_time = (
+            None if ptime_est is None else float(ptime_est - mseed[0].stats.starttime)
+        )
+        (
+            p_wave_ix,
+            s_wave_ix,
+            p_prob_series,
+            s_prob_series,
+            p_prob,
+            s_prob,
+            p_source,
+        ) = run_phase_net(
+            np.stack([trace.data for trace in mseed], axis=1)[np.newaxis, ...],
+            mseed[0].stats["delta"],
+            return_prob_series=True,
+            p_ref_time=p_ref_time,
+            pick_method=pick_method,
         )
     except ValueError:
         skipped_record = pd.DataFrame(
@@ -375,6 +465,7 @@ def process_mseed(
             p_wave_datetime = UTCDateTime(p_wave_val)
             p_wave_ix = int((p_wave_datetime - start_time) * tr1.stats.sampling_rate)
             p_prob = 1.0
+            p_source = phasenet_numpy.PickSource.BYPASS
         else:
             p_wave_datetime = UTCDateTime(times[p_wave_ix])
 
@@ -395,6 +486,7 @@ def process_mseed(
                 "p_wave_ix": [p_wave_ix],
                 "p_wave_datetime": [p_wave_datetime],
                 "p_wave_prob": [p_prob],
+                "p_wave_source": [p_source],
                 "s_wave_ix": [s_wave_ix],
                 "s_wave_datetime": [s_wave_datetime],
                 "s_wave_prob": [s_prob],
@@ -410,6 +502,8 @@ def run_phasenet(
     bypass_ffp: Path | None = None,
     xml_dir: Path | None = None,
     geonet_networks: list[str] | None = None,
+    station_extraction_ffp: Path | None = None,
+    pick_method: str = "ptime_est",
 ):
     """
     Run PhaseNet on the mseed files.
@@ -426,7 +520,26 @@ def run_phasenet(
         Optional directory of saved NET.STA.xml station files to use for sensitivity removal, by default None
     geonet_networks : list[str], optional
         Networks that can fall back to the GeoNet FDSN when no station xml is saved, by default None
+    station_extraction_ffp : Path, optional
+        Station extraction table with the theoretical P arrival (ptime_est) per evid and station,
+        used to guide the pick, by default None (picks fall back to the first PhaseNet peak)
+    pick_method : str, optional
+        "ptime_est" (default) or "argmax", see pick_phases
     """
+    # Theoretical P arrivals keyed by (evid, station)
+    ptime_ests = {}
+    if station_extraction_ffp is not None and station_extraction_ffp.exists():
+        extraction_df = pd.read_csv(station_extraction_ffp, dtype={"evid": str})
+        extraction_df = extraction_df.dropna(subset=["ptime_est"]).drop_duplicates(
+            ["evid", "sta"]
+        )
+        ptime_ests = dict(
+            zip(
+                zip(extraction_df["evid"], extraction_df["sta"]),
+                extraction_df["ptime_est"],
+            )
+        )
+
     # Read the .txt for the mseed files to process
     mseed_files = mseed_files_ffp.read_text().splitlines()
 
@@ -454,12 +567,16 @@ def run_phasenet(
             if len(bypass_rows) > 0:
                 bypass_row = bypass_rows.iloc[0]
 
+        evid, station = mseed_file.stem.split("_")[:2]
+        ptime_est = ptime_ests.get((evid, station))
         phase_arrival, skipped_record = process_mseed(
             mseed_file,
             h5_ffp,
             bypass_row,
             xml_dir=xml_dir,
             geonet_networks=geonet_networks,
+            ptime_est=None if ptime_est is None else UTCDateTime(ptime_est),
+            pick_method=pick_method,
         )
         if phase_arrival is not None:
             phase_arrival_table.append(phase_arrival)
@@ -474,7 +591,12 @@ def run_phasenet(
             columns=[
                 "record_id",
                 "p_wave_ix",
+                "p_wave_datetime",
+                "p_wave_prob",
+                "p_wave_source",
                 "s_wave_ix",
+                "s_wave_datetime",
+                "s_wave_prob",
             ]
         )
     phase_arrival_table.to_csv(output_dir / "phase_arrival_table.csv", index=False)
@@ -517,6 +639,18 @@ if __name__ == "__main__":
         help="Comma separated networks that can fall back to the GeoNet FDSN, e.g. NZ,IU.",
         default=None,
     )
+    parser.add_argument(
+        "--station_extraction_ffp",
+        type=Path,
+        help="Optional station extraction table with ptime_est used to guide the P pick.",
+        default=None,
+    )
+    parser.add_argument(
+        "--pick_method",
+        choices=PICK_METHODS,
+        help="P/S pick method: ptime_est (default) or argmax (pre-4p4 behaviour).",
+        default="ptime_est",
+    )
     args = parser.parse_args()
     run_phasenet(
         args.mseed_files_ffp,
@@ -524,4 +658,6 @@ if __name__ == "__main__":
         args.bypass_ffp,
         args.xml_dir,
         args.geonet_networks,
+        args.station_extraction_ffp,
+        args.pick_method,
     )

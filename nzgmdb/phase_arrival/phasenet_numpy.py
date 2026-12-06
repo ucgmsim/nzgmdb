@@ -243,33 +243,149 @@ def predict_windowed(
     return acc / count
 
 
-def pick_first_peak(
-    prob: np.ndarray, threshold: float = 0.3, edge: int = 100, kernel: int = 101
-) -> int | None:
+class PickSource:
+    """Labels for where a P-wave pick came from."""
+
+    PHASENET = "phasenet"
+    PHASENET_LOW_PROB = "phasenet_low_prob"
+    PTIME_EST = "ptime_est"
+    PHASENET_FIRST_PEAK = "phasenet_first_peak"
+    PHASENET_ARGMAX = "phasenet_argmax"
+    BYPASS = "bypass"
+
+
+def mask_edges(prob: np.ndarray, edge: int = 100) -> np.ndarray:
     """
-    First local maximum above a threshold, ignoring the record edges
+    Copy of a probability series with the record edges set to zero
+
+    PhaseNet often gives a false P peak in the first second of a record, so the
+    first and last `edge` samples are ignored when picking.
 
     Parameters
     ----------
     prob : np.ndarray
         Probability series
-    threshold : float, optional
-        Minimum peak probability, by default 0.3
     edge : int, optional
-        Samples ignored at each end (1 s at 100 Hz), by default 100
-    kernel : int, optional
-        Width for the local-maximum test (about 1 s), by default 101
+        Samples to zero at each end (1 s at 100 Hz), by default 100
 
     Returns
     -------
-    int | None
-        Pick index, None if no peak passes the threshold
+    np.ndarray
+        Masked copy of the series (unmasked if the record is too short)
     """
     prob = prob.copy()
-    prob[:edge] = 0
-    prob[-edge:] = 0
+    if len(prob) > 4 * edge:
+        prob[:edge] = 0
+        prob[-edge:] = 0
+    return prob
+
+
+def local_peaks(prob: np.ndarray, threshold: float, kernel: int = 101) -> np.ndarray:
+    """
+    Indices of local maxima (within `kernel` samples) at or above a threshold
+
+    Parameters
+    ----------
+    prob : np.ndarray
+        Probability series
+    threshold : float
+        Minimum peak probability
+    kernel : int, optional
+        Width for the local-maximum test (about 1 s at 100 Hz), by default 101
+
+    Returns
+    -------
+    np.ndarray
+        Sorted peak indices
+    """
     local_max = sliding_window_view(
         np.pad(prob, kernel // 2, constant_values=-1), kernel
     ).max(axis=1)
-    peaks = np.flatnonzero((prob == local_max) & (prob >= threshold))
-    return int(peaks[0]) if len(peaks) else None
+    return np.flatnonzero((prob == local_max) & (prob >= threshold))
+
+
+def pick_p_wave(
+    p_prob: np.ndarray,
+    ref_ix: float | None = None,
+    threshold: float = 0.3,
+    low_threshold: float = 0.1,
+    gate: int = 500,
+    edge: int = 100,
+) -> tuple[int, str]:
+    """
+    Pick the P-wave using PhaseNet peaks guided by a reference (theoretical) arrival
+
+    1. Candidates are local P peaks >= `threshold` outside the record edges.
+    2. The candidate nearest `ref_ix` within +-`gate` samples is taken (ties go to the higher probability).
+    3. Otherwise the highest P probability within +-`gate` of `ref_ix` is taken if >= `low_threshold`.
+    4. Otherwise the reference arrival itself is used.
+    Without a usable reference the first candidate peak (or the masked argmax) is used.
+
+    Parameters
+    ----------
+    p_prob : np.ndarray
+        P probability series at 100 Hz
+    ref_ix : float, optional
+        Reference P arrival as a 100 Hz sample index (e.g. from ptime_est), by default None
+    threshold : float, optional
+        Minimum probability for a candidate peak, by default 0.3
+    low_threshold : float, optional
+        Minimum probability for a pick inside the reference window, by default 0.1
+    gate : int, optional
+        Half-width of the reference window in samples (5 s at 100 Hz), by default 500
+    edge : int, optional
+        Samples ignored at each end of the record (1 s at 100 Hz), by default 100
+
+    Returns
+    -------
+    int
+        P-wave index at 100 Hz
+    str
+        Pick source, one of the PickSource labels
+    """
+    prob = mask_edges(p_prob, edge)
+    peaks = local_peaks(prob, threshold)
+    first = int(peaks[0]) if len(peaks) else int(np.argmax(prob))
+
+    if ref_ix is None or not np.isfinite(ref_ix) or not 0 <= ref_ix < len(prob):
+        return first, PickSource.PHASENET_FIRST_PEAK
+
+    # Nearest candidate peak to the reference arrival
+    distance = np.abs(peaks - ref_ix)
+    near = distance <= gate
+    if near.any():
+        order = np.lexsort((-prob[peaks[near]], distance[near]))
+        return int(peaks[near][order[0]]), PickSource.PHASENET
+
+    # Weaker PhaseNet signal inside the reference window
+    start = int(max(0, np.floor(ref_ix - gate)))
+    end = int(min(len(prob), np.ceil(ref_ix + gate) + 1))
+    window_ix = start + int(np.argmax(prob[start:end]))
+    if prob[window_ix] >= low_threshold:
+        return window_ix, PickSource.PHASENET_LOW_PROB
+
+    return int(np.round(ref_ix)), PickSource.PTIME_EST
+
+
+def pick_s_wave(s_prob: np.ndarray, p_ix: int, edge: int = 100) -> int:
+    """
+    Pick the S-wave as the highest S probability after the P-wave pick
+
+    Parameters
+    ----------
+    s_prob : np.ndarray
+        S probability series at 100 Hz
+    p_ix : int
+        P-wave index at 100 Hz
+    edge : int, optional
+        Samples ignored at each end of the record (1 s at 100 Hz), by default 100
+
+    Returns
+    -------
+    int
+        S-wave index at 100 Hz
+    """
+    prob = mask_edges(s_prob, edge)
+    if p_ix + 1 >= len(prob):
+        return int(np.argmax(prob))
+    return p_ix + 1 + int(np.argmax(prob[p_ix + 1 :]))
