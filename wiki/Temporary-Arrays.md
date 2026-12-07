@@ -132,8 +132,7 @@ Run this once all of the period's data should be available. Temporary array data
 6. **Run the pipeline for the period** with temporary arrays enabled, into a new output folder (see the [README](https://github.com/ucgmsim/nzgmdb/blob/main/README.md) for the positional arguments):
    ```bash
    python nzgmdb/scripts/run_nzgmdb.py run-full-nzgmdb /output/nzgmdb_2026 2026-01-01 2026-12-31 \
-     /path/to/nzcvm_data /path/to/gm_classifier /path/to/conda.sh \
-     "conda activate gmc_features" "conda activate gmc_predict" /path/to/KO_matrices \
+     /path/to/nzcvm_data /path/to/KO_matrices \
      --add-tmp-arrays --tmp-array-data-dir /data/tmp_arrays/waveforms
    ```
 7. **Merge** the new period into the existing database:
@@ -175,8 +174,7 @@ Run this every few months, or when a deployment team says its data is public:
 3. **Run the pipeline for just those sites and dates** into a new output folder:
    ```bash
    python nzgmdb/scripts/run_nzgmdb.py run-full-nzgmdb /output/nzgmdb_backfill_X5 2023-07-01 2026-02-01 \
-     /path/to/nzcvm_data /path/to/gm_classifier /path/to/conda.sh \
-     "conda activate gmc_features" "conda activate gmc_predict" /path/to/KO_matrices \
+     /path/to/nzcvm_data /path/to/KO_matrices \
      --only-sites AKB03,AKB04 --add-tmp-arrays --tmp-array-data-dir /data/tmp_arrays/waveforms
    ```
 4. **Merge** into the current database. The new records are added, and any duplicates are replaced:

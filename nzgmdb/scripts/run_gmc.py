@@ -4,6 +4,8 @@ Script to run the GMC processing for the NZGMDB.
 
 import functools
 import multiprocessing
+import sys
+import traceback
 from pathlib import Path
 from typing import Annotated
 
@@ -11,15 +13,24 @@ import numpy as np
 import pandas as pd
 import typer
 
-from nzgmdb.management import file_structure, shell_commands
+from nzgmdb.gmc import features, gmc_numpy
+from nzgmdb.management import file_structure
 from qcore import cli
 
 app = typer.Typer(pretty_exceptions_enable=False)
 
+# Per batch files
+FEATURES_FILENAME = "features_comp_{}.csv"
+BATCH_SKIPPED_FILENAME = "gmc_skipped_records.csv"
+COMPONENTS = ("X", "Y", "Z")
+
+# Loaded on first use, once per process
+_GMC_MODEL: gmc_numpy.GMCModel | None = None
+
 
 def get_gmc_errors(batch_dirs: list[Path]) -> pd.DataFrame:
     """
-    Get all the GMC error files that had an issue during the execution
+    Get all the records that GMC skipped and why
 
     Parameters
     ----------
@@ -31,53 +42,141 @@ def get_gmc_errors(batch_dirs: list[Path]) -> pd.DataFrame:
     pd.DataFrame
         A dataframe containing the record_id and reason for each error.
     """
-    error_records = []
-    for batch_dir in batch_dirs:
-        if not batch_dir.is_dir():
+    dfs = [
+        pd.read_csv(batch_dir / BATCH_SKIPPED_FILENAME, dtype=str)
+        for batch_dir in batch_dirs
+        if (batch_dir / BATCH_SKIPPED_FILENAME).is_file()
+    ]
+    if not dfs:
+        return pd.DataFrame(columns=["record_id", "reason"])
+    return pd.concat(dfs, ignore_index=True)[["record_id", "reason"]]
+
+
+def extract_batch_features(
+    mseed_batch: list[Path],
+    xml_dir: Path,
+    ko_matrices_dir: Path,
+    phase_table: pd.DataFrame,
+    prob_series_ffp: Path,
+) -> tuple[dict[str, pd.DataFrame], pd.DataFrame]:
+    """
+    Extract the GMC features for a batch of mseed files
+
+    Parameters
+    ----------
+    mseed_batch : list[Path]
+        The mseed files to process.
+    xml_dir : Path
+        The directory containing the NET.STA.xml station files.
+    ko_matrices_dir : Path
+        The directory containing the KO matrices.
+    phase_table : pd.DataFrame
+        The phase arrival table indexed by record_id.
+    prob_series_ffp : Path
+        The full file path to the prob_series hdf5 file.
+
+    Returns
+    -------
+    dict[str, pd.DataFrame]
+        Features for each component (X, Y, Z), indexed by record_id
+    pd.DataFrame
+        Skipped records with record_id and reason
+    """
+    rows = {comp: [] for comp in COMPONENTS}
+    skipped = []
+    for ix, mseed_ffp in enumerate(mseed_batch):
+        record_id = mseed_ffp.stem
+        print(f"Processing record {record_id}, {ix + 1}/{len(mseed_batch)}")
+        try:
+            record_features = features.get_record_features(
+                mseed_ffp, xml_dir, ko_matrices_dir, phase_table, prob_series_ffp
+            )
+        except features.GMCFeatureError as ex:
+            print(f"Record {record_id} - {ex}")
+            skipped.append({"record_id": record_id, "reason": str(ex.reason)})
+            continue
+        except Exception:  # noqa: BLE001
+            print(f"Record {record_id} failed due to the error:")
+            traceback.print_exc()
+            skipped.append(
+                {"record_id": record_id, "reason": str(features.GMCSkipReason.UNKNOWN)}
+            )
             continue
 
-        for error_summary_dir in batch_dir.iterdir():
-            if not error_summary_dir.is_dir():
-                continue
+        # Record ids are evid_sta_chan_loc
+        event_id, station = record_id.split("_")[:2]
+        for comp in COMPONENTS:
+            rows[comp].append(
+                {
+                    "record_id": record_id,
+                    **record_features[comp],
+                    "event_id": event_id,
+                    "station": station,
+                }
+            )
 
-            for error_file in error_summary_dir.iterdir():
-                reason = error_file.stem
-                with open(error_file) as f:
-                    if "unknown" in reason:
-                        for line in f:
-                            if ".mseed" in line:
-                                record_id = line.split(",")[0].split(".")[0]
-                                error_records.append(
-                                    {"record_id": record_id, "reason": "unknown"}
-                                )
-                    else:
-                        # Skip header line
-                        next(f, None)
-                        for line in f:
-                            record_id = line.rstrip().split(".")[0]
-                            error_records.append(
-                                {"record_id": record_id, "reason": reason}
-                            )
+    feature_dfs = {
+        comp: pd.DataFrame(
+            rows[comp], columns=None if rows[comp] else ["record_id"]
+        ).set_index("record_id")
+        for comp in COMPONENTS
+    }
+    return feature_dfs, pd.DataFrame(skipped, columns=["record_id", "reason"])
 
-    return pd.DataFrame(error_records, columns=["record_id", "reason"])
+
+def predict_features(feature_dfs: dict[str, pd.DataFrame]) -> pd.DataFrame:
+    """
+    Run the GMC model on the features of each component
+
+    Records with a nan feature for a component get no prediction for that component.
+
+    Parameters
+    ----------
+    feature_dfs : dict[str, pd.DataFrame]
+        Features for each component (X, Y, Z), indexed by record_id
+
+    Returns
+    -------
+    pd.DataFrame
+        The GMC predictions for each record component
+    """
+    global _GMC_MODEL
+    if _GMC_MODEL is None:
+        _GMC_MODEL = gmc_numpy.GMCModel()
+
+    comp_dfs = []
+    for comp in COMPONENTS:
+        comp_df = feature_dfs[comp]
+        comp_df = comp_df.loc[~comp_df.index.duplicated(keep="first")]
+        feature_cols = comp_df.columns.difference(["event_id", "station"])
+        comp_df = comp_df.loc[~comp_df[feature_cols].isna().any(axis=1)]
+        comp_df.index = [f"{record_id}_{comp}" for record_id in comp_df.index]
+        comp_dfs.append(comp_df)
+    feature_df = pd.concat(comp_dfs)
+    if feature_df.empty:
+        # Keep the columns the model needs so an empty batch still predicts
+        feature_df = feature_df.reindex(
+            columns=[
+                *_GMC_MODEL.scalar_names,
+                *gmc_numpy.SNR_FEATURE_NAMES,
+                "event_id",
+                "station",
+            ]
+        )
+    return _GMC_MODEL.predict_df(feature_df)
 
 
 def process_batch(
     mseed_batch: list[Path],
     gmc_dir: Path,
-    waveform_dir: Path,
-    gmc_scripts_path: Path,
     ko_matrices_dir: Path,
-    conda_sh: Path,
-    gmc_activate: str,
-    gmc_predict_activate: str,
     phase_arrival_table_ffp: Path,
     prob_series_ffp: Path,
     xml_dir: Path,
     allow_empty: bool = False,
 ):
     """
-    Process a single subfolder: extract features and run predictions.
+    Process a single batch: extract features and run predictions.
 
     Parameters
     ----------
@@ -85,18 +184,8 @@ def process_batch(
         The list of mseed files to process.
     gmc_dir : Path
         The directory to store the GMC results for the current batch.
-    waveform_dir : Path
-        The directory containing all waveform files.
-    gmc_scripts_path : Path
-        The path to the gm_classifier scripts directory.
     ko_matrices_dir : Path
         The directory containing the KO matrices.
-    conda_sh : Path
-        The path to the conda.sh script. (Used to activate the conda GMC environments)
-    gmc_activate : str
-        The command to activate the GMC environment for extracting features.
-    gmc_predict_activate : str
-        The command to activate the GMC prediction environment.
     phase_arrival_table_ffp : Path
         The full file path to the phase arrival table
     prob_series_ffp : Path
@@ -108,82 +197,61 @@ def process_batch(
 
     Raises
     ------
-    Exception
-        If feature extraction or predict fails.
-    FileNotFoundError
-        If the failed records dir is not found.
+    ValueError
+        If no record in the batch has features and allow_empty is False.
     """
     batch_num = gmc_dir.name.split("_")[-1]
     gmc_dir.mkdir(exist_ok=True, parents=True)
     try:
-        # Create a txt file with all the mseed files in the batch to process
-        batch_txt = gmc_dir / f"batch_{batch_num}.txt"
-        with open(batch_txt, "w") as f:
-            for mseed_file in mseed_batch:
-                f.write(f"{mseed_file.stem}\n")
+        feature_ffps = {
+            comp: gmc_dir / FEATURES_FILENAME.format(comp) for comp in COMPONENTS
+        }
+        skipped_ffp = gmc_dir / BATCH_SKIPPED_FILENAME
 
-        # Construct paths for output
-        predictions_output = gmc_dir / file_structure.FlatfileNames.GMC_PREDICTIONS
-        log_file_path_features = gmc_dir / "extract_features.log"
-        log_file_path_predict = gmc_dir / "predict.log"
-
-        # Check if the failed_records directory exists
-        if any(f.is_dir() for f in gmc_dir.glob("failed_records*")):
+        # Re-use the features of an earlier run of this batch
+        if skipped_ffp.is_file() and all(
+            ffp.is_file() for ffp in feature_ffps.values()
+        ):
             print(
                 f"Skipping extract features for Batch {batch_num} as features already exist"
             )
+            feature_dfs = {
+                comp: pd.read_csv(ffp, index_col="record_id", dtype={"event_id": str})
+                for comp, ffp in feature_ffps.items()
+            }
         else:
-            # Activate gmc environment and extract features for the subfolder
-            features_command = f"python {gmc_scripts_path}/extract_features.py {gmc_dir} {waveform_dir} mseed --ko_matrices_dir {ko_matrices_dir} --record_list_ffp {batch_txt} --phase_arrival_table {phase_arrival_table_ffp} --prob_series {prob_series_ffp} --xml_dir {xml_dir}"
-            shell_commands.run_command(
-                features_command, conda_sh, gmc_activate, log_file_path_features
+            phase_table = (
+                pd.read_csv(phase_arrival_table_ffp)
+                .drop_duplicates("record_id")
+                .set_index("record_id")
+            )
+            feature_dfs, skipped_df = extract_batch_features(
+                mseed_batch, xml_dir, ko_matrices_dir, phase_table, prob_series_ffp
+            )
+            for comp, ffp in feature_ffps.items():
+                feature_dfs[comp].to_csv(ffp, index_label="record_id")
+            # Written last, marks the features as complete
+            skipped_df.to_csv(skipped_ffp, index=False)
+
+        if feature_dfs["Z"].empty:
+            if not allow_empty:
+                raise ValueError(
+                    f"No records in Batch {batch_num} could be processed for features"
+                )
+            print(
+                f"Features file is empty for batch {batch_num}, allow empty is True so will create empty predictions file"
             )
 
-            # Check again that the failed_records directory exists
-            if not any(f.is_dir() for f in gmc_dir.glob("failed_records*")):
-                raise FileNotFoundError(
-                    f"Failed to extract features for Batch {batch_num}. Please check logs in this folder or try a re-run"
-                )
-
-            if allow_empty:
-                # Check the length of the features_comp csv file
-                features_file = gmc_dir / "features_comp_Z.csv"
-                if pd.read_csv(features_file).empty:
-                    print(
-                        f"Features file is empty for batch {batch_num}, allow empty is True so will create empty predictions file"
-                    )
-                    # Create an empty gmc_predicitons.csv file
-                    pd.DataFrame(
-                        columns=[
-                            "record_id",
-                            "score_mean",
-                            "score_std",
-                            "fmin_mean",
-                            "fmin_std",
-                            "multi_mean",
-                            "multi_std",
-                            "record",
-                            "component",
-                            "station",
-                            "event_id",
-                        ]
-                    ).to_csv(predictions_output, index=False)
-        # Check if the gmc_predictions.csv file already exists
-        if predictions_output.exists():
-            print(f"Skipping Batch {batch_num} as gmc_predictions.csv already exists")
-            return
-
-        # Activate gmc_predict environment and run prediction
-        predict_command = (
-            f"python {gmc_scripts_path}/predict.py {gmc_dir} {predictions_output}"
+        predict_features(feature_dfs).to_csv(
+            gmc_dir / file_structure.FlatfileNames.GMC_PREDICTIONS, index=False
         )
-        shell_commands.run_command(
-            predict_command, conda_sh, gmc_predict_activate, log_file_path_predict
-        )
-
         print(f"Successfully processed Batch {batch_num}")
     except Exception as e:  # noqa: BLE001
         print(f"Failed to process Batch {batch_num}: {str(e)}")
+    finally:
+        # Pool workers are terminated on exit, so flush their output first
+        sys.stdout.flush()
+        sys.stderr.flush()
 
 
 @cli.from_docstring(app)
@@ -194,31 +262,12 @@ def run_gmc_processing(
             file_okay=False,
         ),
     ],
-    gm_classifier_dir: Annotated[
-        Path,
-        typer.Argument(
-            exists=True,
-            file_okay=False,
-        ),
-    ],
     ko_matrices_dir: Annotated[
         Path,
         typer.Argument(
             exists=True,
             file_okay=False,
         ),
-    ],
-    conda_sh: Annotated[
-        Path,
-        typer.Argument(),
-    ],
-    gmc_activate: Annotated[
-        str,
-        typer.Argument(),
-    ],
-    gmc_predict_activate: Annotated[
-        str,
-        typer.Argument(),
     ],
     n_procs: Annotated[
         int,
@@ -251,23 +300,15 @@ def run_gmc_processing(
     """
     Run GMC processing for the NZGMDB pipeline.
 
-    This function processes waveform data using the GMC classifier, applying KO matrices
-    and generating GMC predictions.
+    Extracts the GMC features from the waveforms and runs the GMC model (NumPy port)
+    to get the quality score and Fmin of each record component.
 
     Parameters
     ----------
     main_dir : Path
         The main directory for gmdb.
-    gm_classifier_dir : Path
-        Directory for gm_classifier.
     ko_matrices_dir : Path
         Directory for KO matrices.
-    conda_sh : Path
-        Path to activate your mamba conda.sh script.
-    gmc_activate : str
-        Command to activate the GMC environment for extracting features.
-    gmc_predict_activate : str
-        Command to activate the GMC predict environment to run predictions.
     n_procs : int, optional
         Number of processes to use for multiprocessing (default is 1).
     gmc_n_batches : int, optional
@@ -281,6 +322,11 @@ def run_gmc_processing(
         The full file path to the bypass records file, which includes a custom fmin.
     allow_empty : bool, optional
         Whether to allow an empty run if records are not able to be processed (default is False).
+
+    Raises
+    ------
+    FileNotFoundError
+        If a batch has no gmc_predictions.csv after processing.
     """
     # Obtain other paths
     gmc_dir = file_structure.get_gmc_dir(main_dir)
@@ -290,7 +336,6 @@ def run_gmc_processing(
         if waveform_dir is None
         else waveform_dir
     )
-    gmc_scripts_path = gm_classifier_dir / "gm_classifier/scripts"
     output_dir = (
         file_structure.get_flatfile_dir(main_dir) if output_dir is None else output_dir
     )
@@ -320,12 +365,7 @@ def run_gmc_processing(
     # Create a partial function with common arguments pre-filled
     process_partial = functools.partial(
         process_batch,
-        waveform_dir=waveform_dir,
-        gmc_scripts_path=gmc_scripts_path,
         ko_matrices_dir=ko_matrices_dir,
-        conda_sh=conda_sh,
-        gmc_activate=gmc_activate,
-        gmc_predict_activate=gmc_predict_activate,
         phase_arrival_table_ffp=phase_arrival_table_ffp,
         prob_series_ffp=prob_series_ffp,
         xml_dir=file_structure.get_stationxml_dir(main_dir),
@@ -362,7 +402,7 @@ def run_gmc_processing(
             dfs.append(df)
         else:
             raise FileNotFoundError(
-                f"Failed to find {predictions_output} for {gmc_subfolder}. Please check logs in this folder or try a re-run"
+                f"Failed to find {predictions_output} for {gmc_subfolder}. Please check the output of this batch or try a re-run"
             )
     combined_df = pd.concat(dfs)
 

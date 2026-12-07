@@ -19,10 +19,6 @@ app = typer.Typer(pretty_exceptions_enable=False)
 def run_event(
     event_id: Annotated[str, typer.Argument()],
     event_dir: Annotated[Path, typer.Argument(exists=True, file_okay=False)],
-    gm_classifier_dir: Annotated[Path, typer.Argument(exists=True, file_okay=False)],
-    conda_sh: Annotated[Path, typer.Argument(exists=True, file_okay=True)],
-    gmc_activate: Annotated[str, typer.Argument()],
-    gmc_predict_activate: Annotated[str, typer.Argument()],
     ko_matrix_path: Annotated[Path, typer.Argument(exists=True, file_okay=False)],
     nzcvm_data_ffp: Annotated[Path, typer.Argument(exists=True, file_okay=False)],
     add_seismic_now: Annotated[bool, typer.Option(is_flag=True)] = False,
@@ -43,14 +39,6 @@ def run_event(
         The event ID.
     event_dir : Path
         The directory for the event to output to.
-    gm_classifier_dir : Path
-        Directory for gm_classifier.
-    conda_sh : Path
-        Path to the conda.sh script for environment activation.
-    gmc_activate : str
-        Command to activate gmc environment.
-    gmc_predict_activate : str
-        Command to activate gmc_predict environment.
     ko_matrix_path : Path
         Path to the KO matrix directory.
     nzcvm_data_ffp : Path
@@ -72,10 +60,6 @@ def run_event(
     return pipeline.run_event(
         event_id,
         event_dir,
-        gm_classifier_dir,
-        conda_sh,
-        gmc_activate,
-        gmc_predict_activate,
         ko_matrix_path,
         nzcvm_data_ffp,
         add_seismic_now,
@@ -87,10 +71,6 @@ def run_event(
 @cli.from_docstring(app)
 def poll_earthquake_data(
     main_dir: Annotated[Path, typer.Argument(exists=True, file_okay=False)],
-    gm_classifier_dir: Annotated[Path, typer.Argument(exists=True, file_okay=False)],
-    conda_sh: Annotated[Path, typer.Argument(exists=True, file_okay=True)],
-    gmc_activate: Annotated[str, typer.Argument()],
-    gmc_predict_activate: Annotated[str, typer.Argument()],
     ko_matrix_path: Annotated[Path, typer.Argument(exists=True, file_okay=False)],
     nzcvm_data_ffp: Annotated[Path, typer.Argument(exists=True, file_okay=False)],
     add_seismic_now: Annotated[bool, typer.Option(is_flag=True)] = False,
@@ -112,14 +92,6 @@ def poll_earthquake_data(
     ----------
     main_dir : Path
         The main directory for earthquake event data.
-    gm_classifier_dir : Path
-        Directory for gm_classifier.
-    conda_sh : Path
-        Path to the conda.sh script for environment activation.
-    gmc_activate : str
-        Command to activate gmc environment.
-    gmc_predict_activate : str
-        Command to activate gmc_predict environment.
     ko_matrix_path : Path
         Path to the KO matrix directory.
     nzcvm_data_ffp : Path
@@ -133,10 +105,6 @@ def poll_earthquake_data(
     """
     pipeline.poll(
         main_dir,
-        gm_classifier_dir,
-        conda_sh,
-        gmc_activate,
-        gmc_predict_activate,
         ko_matrix_path,
         nzcvm_data_ffp,
         add_seismic_now,
