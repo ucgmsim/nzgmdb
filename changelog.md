@@ -1,6 +1,6 @@
 # NZGMDB Changelog
 
-## Version 4.4 - Feb 26 **2000-01-01 to 2025-12-31**
+## Version 4.4 - Dec 26 **2000-01-01 to 2025-12-31**
 * Adding Broadband data (HH, BH) to the database
 * PhaseNet now runs in-process with a NumPy port of the original model (no separate TensorFlow/conda environment), using the same pre-processing as the SNR step
 * PhaseNet input is resampled to 100 Hz with an anti-alias filter (was linear interpolation) and normalised in 30 s windows (was the whole record); probability series change
@@ -26,6 +26,13 @@
 * Updated CMT solutions for domain regions
 * Increased date range to end of 2025
 * Vs30 and Z1.0 / 2.5 for missing station metadata
+* Station data from multiple FDSN providers (GeoNet plus temporary arrays from AUSPASS and IRIS) set in `config.yaml`
+* Added PGD to the IMs
+* IM results saved as batched parquet files and merged into the flatfiles
+* New multi-event detection using STA/LTA triggers, replacing the previous multi-mean quality filter
+* Station record report showing why sites in the full database were rejected from the quality database
+* Real-time pipeline for near-real-time NZGMDB runs, with Slack event threads, SeismicNow updates and an automated CMT (`nzgmdb/real_time`)
+* Packaged for PyPI as `nzgmdb`, with exact dependency versions in `requirements.txt` and the version taken from git tags
 
 ## Version 4.3 - July 25 **2000-01-01 to 2024-12-31**
 * Sensitivity Fix (previously always taking first value not for actual datetime expected)
