@@ -1,4 +1,4 @@
-"""Tests that the NumPy PhaseNet reproduces the GMC PhaseNet fork (TensorFlow) outputs."""
+"""Tests for the NumPy PhaseNet, the 100 Hz resample and the P and S pick rules."""
 
 from pathlib import Path
 
@@ -22,18 +22,53 @@ def load_reference() -> list[dict]:
     ]
 
 
+def fork_resample(x: np.ndarray, dt: float) -> np.ndarray:
+    """Linear interpolation to 100 Hz, as done before the move to polyphase resampling."""
+    t = np.arange(x.shape[0]) * dt
+    t_new = np.arange(t.max() / 0.01) * 0.01
+    return np.stack([np.interp(t_new, t, x[:, c]) for c in range(3)], axis=1)
+
+
 @pytest.mark.parametrize("record", load_reference(), ids=lambda r: str(r["record_id"]))
-def test_run_phase_net_matches_fork(record: dict):
-    """Picks and probability series match the fork, including the re-sample to 100 Hz."""
-    p_ix, s_ix, p_series, s_series, p_prob, s_prob = run_phasenet.run_phase_net(
-        record["x"], float(record["dt"]), return_prob_series=True, pick_method="argmax"
-    )[:6]
-    assert p_ix == record["pix"]
-    assert s_ix == record["six"]
-    np.testing.assert_allclose(p_series, record["p"], atol=1e-4)
-    np.testing.assert_allclose(s_series, record["s"], atol=1e-4)
-    assert p_prob == pytest.approx(record["p"].max(), abs=1e-4)
-    assert s_prob == pytest.approx(record["s"].max(), abs=1e-4)
+def test_network_matches_fork(record: dict):
+    """Full-record probabilities and argmax picks match the TensorFlow fork on the same input."""
+    dt = float(record["dt"])
+    x100 = fork_resample(record["x"][0], dt)
+    probs = phasenet_numpy.PhaseNet2018().predict(phasenet_numpy.normalise(x100))
+    np.testing.assert_allclose(probs[:, 1], record["p"], atol=1e-4)
+    np.testing.assert_allclose(probs[:, 2], record["s"], atol=1e-4)
+    p_ix, s_ix, _ = run_phasenet.pick_phases(probs, pick_method="argmax")
+    assert round(p_ix * 0.01 / dt) == record["pix"]
+    assert round(s_ix * 0.01 / dt) == record["six"]
+
+
+@pytest.mark.parametrize("sps", [50, 100, 200])
+def test_resample_to_phasenet(sps: int):
+    """Resampling keeps the signal band and timing and removes energy above 50 Hz."""
+    dt = 1 / sps
+    t = np.arange(20 * sps) * dt
+    keep = np.sin(2 * np.pi * 5 * t)
+    alias = 0.5 * np.sin(2 * np.pi * 70 * t) if sps == 200 else 0
+    x = np.stack([keep + alias] * 3, axis=1)
+    out = run_phasenet.resample_to_phasenet(x, dt)
+    assert out.shape == (20 * 100, 3)
+    # Away from the record ends, the 100 Hz output is the 5 Hz sine with no 70 Hz alias
+    t100 = np.arange(out.shape[0]) * 0.01
+    inner = slice(100, -100)
+    np.testing.assert_allclose(
+        out[inner, 0], np.sin(2 * np.pi * 5 * t100)[inner], atol=0.02
+    )
+
+
+def test_windowed_matches_full_pass_on_short_record():
+    """Records of 30 s or less get a single full-record pass."""
+    rng = np.random.default_rng(2)
+    x = rng.normal(size=(2500, 3))
+    model = phasenet_numpy.PhaseNet2018()
+    np.testing.assert_allclose(
+        run_phasenet.predict_probs(x[np.newaxis])[0],
+        model.predict(phasenet_numpy.normalise(x)),
+    )
 
 
 def test_probabilities_sum_to_one():
@@ -58,13 +93,13 @@ def test_normalise_dead_channel():
 
 @pytest.mark.parametrize("record", load_reference(), ids=lambda r: str(r["record_id"]))
 def test_ptime_est_pick_on_clear_record(record: dict):
-    """On a clear record a nearby reference arrival keeps the fork's P pick."""
+    """On a clear record a nearby reference arrival gives the fork's P pick (within 0.1 s)."""
     dt = float(record["dt"])
     p_ix, s_ix, *_, p_source = run_phasenet.run_phase_net(
         record["x"], dt, return_prob_series=True, p_ref_time=record["pix"] * dt + 1.5
     )
     assert p_source == phasenet_numpy.PickSource.PHASENET
-    assert abs(p_ix - record["pix"]) * dt <= 0.05
+    assert abs(p_ix - record["pix"]) * dt <= 0.1
     assert s_ix > p_ix
 
 

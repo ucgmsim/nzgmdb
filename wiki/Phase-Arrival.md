@@ -2,7 +2,7 @@
 
 This step in the NZGMDB pipeline generates P and S wave arrival times for seismic records using PhaseNet, a deep learning model for automated seismic phase picking. PhaseNet processes three-component waveform data to identify P and S wave arrivals with associated confidence probabilities.
 
-PhaseNet runs inside the NZGMDB environment with a NumPy port of the original model (Zhu & Beroza 2019, weights `190703-214543`), so no separate conda environment, TensorFlow or PyTorch is needed. The port gives the same picks and probability series as the GMC PhaseNet fork previously run in the `gmc_features` environment.
+PhaseNet runs inside the NZGMDB environment with a NumPy port of the original model (Zhu & Beroza 2019, weights `190703-214543`), so no separate conda environment, TensorFlow or PyTorch is needed. The network reproduces the GMC PhaseNet fork (previously run in the `gmc_features` environment) to 1e-4 on the same input. The resampling, normalisation and pick rule have since been improved (see below), so probability series and picks differ from the fork.
 
 ---
 
@@ -46,9 +46,9 @@ nzgmdb_output/phase_arrival/batch_*/prob_series.h5
 ### 🔹 PhaseNet Processing
 PhaseNet is a convolutional neural network that processes three-component seismic waveforms to identify P and S wave arrivals:
 
-- **Input Requirements**: Three-component waveform data (vertical, north-south, east-west)
-- **Sampling Rate**: PhaseNet requires 100 Hz sampling rate - automatic resampling is performed if needed
-- **Normalisation**: Each component is demeaned and divided by its standard deviation over the whole record
+- **Pre-processing**: the same as the SNR step (`waveform_manipulation.initial_preprocessing` without taper or zero padding): demean and detrend, response or sensitivity removal, differentiation of broadband velocity, and rotation to ZNE. Components are passed to PhaseNet in E, N, Z order
+- **Sampling Rate**: PhaseNet was trained on 100 Hz data, so records are resampled to 100 Hz with an anti-alias polyphase FIR (`scipy.signal.resample_poly`). Picks are converted back to the record's sample rate
+- **Normalisation**: 50 % overlapping 30 s windows, each demeaned and divided by its own standard deviation per component (as in training), with the window probabilities averaged. Records of 30 s or less get a single pass
 - **Processing**: The model outputs probability time series for P and S wave arrivals
 - **Model**: `nzgmdb/phase_arrival/phasenet_numpy.py` with weights in `phasenet2018.npz` (1 MB). Batch norm is folded into the convolutions and TensorFlow 'same' padding is reproduced, so results match the original TensorFlow model
 - **Picking**: see *P and S Wave Picking* below
@@ -64,7 +64,7 @@ The P pick is guided by the theoretical P arrival (`ptime_est`, TauP iasp91 from
 
 The S pick is the highest S probability after the P pick.
 
-Against GeoNet manual picks on a 2,952-record test subset, this cut gross P errors (> 3 s) from 12.7 % (highest P probability) to 1.2 %. The previous behaviour can be restored with `phase_pick_method: argmax` in `nzgmdb/config/config.yaml` (`p_wave_source = phasenet_argmax`). Bypass records keep their given times (`bypass`).
+Against GeoNet manual picks (338 records of a 2,975-record test subset), the fork's argmax picks had 12.7 % gross P errors (> 3 s). The pick rule with the anti-aliased resample and 30 s windows has 0.6 %, with 84.9 % of P picks within 0.5 s. The highest P and S probability pick can still be used with `phase_pick_method: argmax` in `nzgmdb/config/config.yaml` (`p_wave_source = phasenet_argmax`). Bypass records keep their given times (`bypass`).
 
 ### 🔹 Probability Series Storage
 - P and S wave probability time series are saved in HDF5 format (`prob_series.h5`)
@@ -78,9 +78,9 @@ Against GeoNet manual picks on a 2,952-record test subset, this cut gross P erro
 
 ### 🔹 Quality Control
 Records are skipped if they encounter processing errors such as:
+- Invalid mseed file or not 3 components
+- Pre-processing failures, with the same reasons as the SNR step (missing inventory, sensitivity removal, differentiation, rotation, unequal trace lengths)
 - Zero size arrays after resampling
-- Missing or corrupted three-component data
-- Issues with processing the record such as missing Inventory information from the FDSN Client or no sensitivity values
 
 ### 🔹 Merge with Event Information
 - Extracts event ID from record names using the naming convention
