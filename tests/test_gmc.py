@@ -93,8 +93,9 @@ def test_channel_features_match_gm_classifier(tmp_path: Path):
     )
     names = [str(name) for name in ref["names"]]
     assert sorted(result) == names
+    # SNR features go through FFT and smoothing sums, whose last digits vary by BLAS/CPU
     np.testing.assert_allclose(
-        [result[name] for name in names], ref["values"], rtol=1e-7, atol=1e-12
+        [result[name] for name in names], ref["values"], rtol=1e-6, atol=1e-12
     )
 
 
