@@ -62,6 +62,22 @@ def test_find_cmt_dirs(tmp_path: Path):
     assert cmt_cleanup.find_gf_store_dirs(tmp_path) == [cmt_dir / CMTFileNames.GF_STORE]
 
 
+def test_cleanup_keeps_pruning_trials(tmp_path: Path):
+    """A BayesISOLA 0.4 baseline keeps its pruning trials and audit, each trial is cleaned on its own."""
+    baseline_dir = make_run_dir(tmp_path / "cmt_1d" / "baseline")
+    trial_dir = make_run_dir(baseline_dir / "candidate_C2")
+    (baseline_dir / "pruning_decision.csv").write_text("outcome\nadopt\n")
+
+    assert cmt_cleanup.find_cmt_run_dirs(tmp_path) == [baseline_dir, trial_dir]
+    for run_dir in cmt_cleanup.find_cmt_run_dirs(tmp_path):
+        cmt_cleanup.cleanup_cmt_run(run_dir)
+
+    assert (baseline_dir / "pruning_decision.csv").is_file()
+    assert (trial_dir / "results" / "solution_summary.csv").is_file()
+    assert not (trial_dir / "green").exists()
+    assert not (baseline_dir / "green").exists()
+
+
 def test_cleanup_gf_store_name_check(tmp_path: Path):
     """Only a gf_store folder can be deleted as a Green's function store."""
     (tmp_path / "results").mkdir()
