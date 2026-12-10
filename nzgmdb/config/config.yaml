@@ -30,7 +30,7 @@ ll_num: 4326
 nztm_num: 2193
 points_per_km: 10
 # PhaseNet pick method: ptime_est picks the PhaseNet peak nearest the theoretical P (ptime_est),
-# argmax takes the highest P and S probabilities (the pre-4p4 pick rule)
+# argmax takes the highest P and S probabilities (the v4.4 pick rule)
 phase_pick_method: ptime_est
 priority_phase_list:
   - P

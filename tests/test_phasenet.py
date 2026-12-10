@@ -125,6 +125,8 @@ def gaussian_peaks(n_samples: int, peaks: list[tuple[int, float]]) -> np.ndarray
         ([(1500, 0.15), (4000, 0.9)], 1600, 1500, "phasenet_low_prob"),
         # Nothing usable near the reference, the reference itself is used
         ([(4000, 0.9)], 2000, 2000, "ptime_est"),
+        # Reference in the last half sample is clipped to the last index
+        ([(1500, 0.9)], 5999.7, 5999, "ptime_est"),
         # Reference outside the record falls back to the first peak
         ([(1500, 0.6)], -300, 1500, "phasenet_first_peak"),
     ],
@@ -149,7 +151,7 @@ def test_pick_s_wave_after_p():
 
 
 def test_pick_phases_methods():
-    """argmax reproduces the pre-4p4 picks and unknown methods raise."""
+    """argmax reproduces the v4.4 picks and unknown methods raise."""
     probs = np.zeros((6000, 3))
     probs[:, 1] = gaussian_peaks(6000, [(30, 0.9), (1500, 0.6)])
     probs[:, 2] = gaussian_peaks(6000, [(1000, 0.95), (2500, 0.7)])

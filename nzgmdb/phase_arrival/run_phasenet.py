@@ -102,7 +102,7 @@ def pick_phases(
     pick_method : str, optional
         "ptime_est" picks the PhaseNet peak nearest the reference arrival (see
         phasenet_numpy.pick_p_wave) and the S-wave after it. "argmax" takes the highest
-        P and S probabilities (the pre-4p4 behaviour), by default "ptime_est"
+        P and S probabilities (the v4.4 behaviour), by default "ptime_est"
 
     Returns
     -------

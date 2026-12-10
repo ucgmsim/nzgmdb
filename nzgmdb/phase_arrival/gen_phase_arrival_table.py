@@ -128,6 +128,10 @@ def generate_phase_arrival_table(
 
     # Theoretical P arrivals (ptime_est) from the station extraction step guide the P pick
     pick_method = cfg.Config().get_value("phase_pick_method")
+    if pick_method not in run_phasenet.PICK_METHODS:
+        raise ValueError(
+            f"Unknown phase_pick_method {pick_method}, use one of {run_phasenet.PICK_METHODS}"
+        )
     station_extraction_ffp = (
         flatfile_dir / file_structure.PreFlatfileNames.STATION_EXTRACTION_TABLE_GEONET
     )
@@ -167,20 +171,20 @@ def generate_phase_arrival_table(
             phase_results.append(df)
         else:
             raise FileNotFoundError(
-                f"Failed to find {phase_output} for {phase_subfolder}. Please check logs in this folder or try a re-run"
+                f"Failed to find {phase_output} for {phase_subfolder}. Please try a re-run"
             )
         if skipped_output.exists():
             df = pd.read_csv(skipped_output)
             skipped_records_results.append(df)
         else:
             raise FileNotFoundError(
-                f"Failed to find {skipped_output} for {phase_subfolder}. Please check logs in this folder or try a re-run"
+                f"Failed to find {skipped_output} for {phase_subfolder}. Please try a re-run"
             )
         if prob_series_output.exists():
             prob_series_files.append(prob_series_output)
         else:
             raise FileNotFoundError(
-                f"Failed to find {prob_series_output} for {phase_subfolder}. Please check logs in this folder or try a re-run"
+                f"Failed to find {prob_series_output} for {phase_subfolder}. Please try a re-run"
             )
 
     # Merge the prob_series files
