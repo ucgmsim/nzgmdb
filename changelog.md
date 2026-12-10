@@ -8,6 +8,7 @@
 * `run-full-nzgmdb`, `run_gmc` and the real-time scripts no longer take `gm_classifier_dir`, `conda_sh`, `gmc_activate` or `gmc_predict_activate`; new `gen-ko-matrices` command makes the KO matrices
 * GMC `event_id` and `station` columns are taken from the record id (old numeric event ids got the year folder as `event_id`)
 * New `estimate-p-wave` command and `estimate.estimate_p_wave` function pick P and S for a few mseed files. The theoretical P comes from a given origin, the station extraction table, or the event id looked up in the FDSN `event_providers` set in config.yaml
+* SNR now scales the noise FAS by sqrt(Dn/Ds) (was Dn/Ds) via im-calculation 2026.12.1; SNR values and SNR-based fmin/fmax change
 * **Breaking CLI change:** `make-phase-arrival-table` now only takes `<main_dir> [--n-procs]` (no PhaseNet script or conda arguments)
 
 ## Version 4.4 - Dec 26 **2000-01-01 to 2025-12-31**
