@@ -55,11 +55,11 @@ def relocation_inputs(event_dir: Path, event_row: pd.Series) -> tuple[Path, Path
     Returns
     -------
     phase_table_ffp : Path
-        phase_arrival_table.csv in the event's flatfiles
+        Phase arrival table CSV in the event's flatfiles
     stationxml_dir : Path
         StationXML folder of the event
     mseed_dir : Path
-        miniSEED folder of the event
+        MiniSEED folder of the event
     """
     flatfile_dir = file_structure.get_flatfile_dir(event_dir)
     year = pd.Timestamp(str(event_row["datetime"])).year
@@ -111,8 +111,8 @@ def build_v04_timings_df(output_dir: Path, timer: StepTimer) -> pd.DataFrame:
 
     Returns
     -------
-    timings_df : pd.DataFrame
-        Columns run ("pipeline" or "baseline"), stage, seconds, percent and,
+    pd.DataFrame
+        Timings with columns run ("pipeline" or "baseline"), stage, seconds, percent and,
         for the baseline stages, calls and inclusive_s
     """
     pipeline_df = timer.to_dataframe().rename(columns={"step": "stage"})
@@ -180,7 +180,7 @@ def run_pipeline_v04(
 
     Returns
     -------
-    selection_df : pd.DataFrame
+    pd.DataFrame
         Selection table (baseline and pruning trials), also cmt_selection.csv
     """
     matplotlib.use("Agg")
