@@ -364,7 +364,7 @@ def pick_p_wave(
     if prob[window_ix] >= low_threshold:
         return window_ix, PickSource.PHASENET_LOW_PROB
 
-    return int(np.round(ref_ix)), PickSource.PTIME_EST
+    return min(int(np.round(ref_ix)), len(prob) - 1), PickSource.PTIME_EST
 
 
 def pick_s_wave(s_prob: np.ndarray, p_ix: int, edge: int = 100) -> int:

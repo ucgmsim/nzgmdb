@@ -1,13 +1,16 @@
 # NZGMDB Changelog
 
-## Version 4.4 - Dec 26 **2000-01-01 to 2025-12-31**
-* Adding Broadband data (HH, BH) to the database
+## Unreleased
 * PhaseNet now runs in-process with a NumPy port of the original model (no separate TensorFlow/conda environment), using the same pre-processing as the SNR step
 * PhaseNet input is resampled to 100 Hz with an anti-alias filter (was linear interpolation) and normalised in 30 s windows (was the whole record); probability series change
 * P picks are guided by the theoretical P arrival (ptime_est) with a fallback, and S picks follow P; new `p_wave_source` column (gross P errors vs GeoNet manual picks 12.7 % → 0.6 % on a test subset)
 * GMC now runs in-process: feature extraction is ported from gm_classifier and the classifier is a NumPy port of the Keras model (no gm_classifier checkout or gmc_features / gmc_predict conda environments). Scores and Fmin match the TensorFlow model to ~1e-6; `score_std`, `fmin_std` and `multi_std` are 0 as the model is deterministic
 * `run-full-nzgmdb`, `run_gmc` and the real-time scripts no longer take `gm_classifier_dir`, `conda_sh`, `gmc_activate` or `gmc_predict_activate`; new `gen-ko-matrices` command makes the KO matrices
 * GMC `event_id` and `station` columns are taken from the record id (old numeric event ids got the year folder as `event_id`)
+* **Breaking CLI change:** `make-phase-arrival-table` now only takes `<main_dir> [--n-procs]` (no PhaseNet script or conda arguments)
+
+## Version 4.4 - Dec 26 **2000-01-01 to 2025-12-31**
+* Adding Broadband data (HH, BH) to the database
 * New Quality Filter to remove Broadband data during certain time periods due to sensitivity issues
 * New Quality Filter to compare against an empirical GMPE (Atkinson 2022) to remove significant outliers
 * Add ability to generate a report to compare NZGMDB versions
