@@ -5,6 +5,7 @@
 * PhaseNet input is resampled to 100 Hz with an anti-alias filter (was linear interpolation) and normalised in 30 s windows (was the whole record); probability series change
 * P picks are guided by the theoretical P arrival (ptime_est) with a fallback, and S picks follow P; new `p_wave_source` column (gross P errors vs GeoNet manual picks 12.7 % → 0.6 % on a test subset)
 * New `estimate-p-wave` command and `estimate.estimate_p_wave` function pick P and S for a few mseed files. The theoretical P comes from a given origin, the station extraction table, or the event id looked up in the FDSN `event_providers` set in config.yaml
+* SNR now scales the noise FAS by sqrt(Dn/Ds) (was Dn/Ds) via im-calculation 2026.12.1; SNR values and SNR-based fmin/fmax change
 * **Breaking CLI change:** `make-phase-arrival-table` now only takes `<main_dir> [--n-procs]` (no PhaseNet script or conda arguments)
 
 ## Version 4.4 - Dec 26 **2000-01-01 to 2025-12-31**
