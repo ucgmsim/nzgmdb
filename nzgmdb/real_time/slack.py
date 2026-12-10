@@ -425,6 +425,36 @@ def format_below_threshold(mag: float, min_mag: float) -> str:
     return f"below the magnitude threshold (M{mag:.2f} < {min_mag} at 'best' quality)"
 
 
+def format_relocation(relocation: pd.Series, seconds: float) -> str:
+    """
+    Format the reply for a finished NonLinLoc relocation.
+
+    Parameters
+    ----------
+    relocation : pd.Series
+        Row of relocated_event.csv.
+    seconds : float
+        Time the relocation took.
+
+    Returns
+    -------
+    str
+        Relocated hypocentre and its uncertainty, or why it failed.
+    """
+    duration = format_duration(seconds)
+    if relocation["status"] != "located":
+        return (
+            f"📍 Relocation failed after {duration}, CMT starts from the catalogue "
+            f"location: `{relocation['message']}`"
+        )
+    return (
+        f"📍 Relocated in {duration}: depth {relocation['depth']:.1f} "
+        f"± {relocation['depth95_km']:.1f} km (catalogue {relocation['catalogue_depth']:.1f} km), "
+        f"lat {relocation['lat']:.3f}, lon {relocation['lon']:.3f}, "
+        f"{int(relocation['n_stations'])} stations, RMS {relocation['rms_s']:.2f} s"
+    )
+
+
 def format_cmt_launched(pid: int, log_path: Path) -> str:
     """
     Format the reply for a launched CMT pipeline.

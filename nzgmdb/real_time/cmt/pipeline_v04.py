@@ -1,0 +1,256 @@
+"""
+BayesISOLA 0.4 CMT pipeline for one event: NonLinLoc relocation from NZGMDB's
+PhaseNet picks, then a collective jackknife baseline and automatic pruning.
+"""
+
+import logging
+import shutil
+import time
+from pathlib import Path
+
+import matplotlib
+import pandas as pd
+from auto_cmt.relocate_event import (
+    DEFAULT_NLL_BIN,
+    DEFAULT_SFILE,
+    RELOCATED_EVENT_FILENAME,
+    relocate_from_nzgmdb,
+)
+from auto_cmt.run_cmt import (
+    DEFAULT_NZ_3DVM_PATH,
+    DEFAULT_THREADS,
+    build_nz_velocity_grid,
+    load_event_row,
+)
+from auto_cmt.run_v04 import BASELINE_DIRNAME, run_cmt_v04
+from auto_cmt.timing import TIMINGS_FILENAME as STAGE_TIMINGS_FILENAME
+
+from nzgmdb.management import file_structure
+from nzgmdb.management.timing import StepTimer, format_duration, safe_write_timings
+from nzgmdb.real_time import seismic_now, slack
+from nzgmdb.real_time.cmt.cleanup import (
+    cleanup_cmt_run,
+    cleanup_gf_store,
+    find_cmt_run_dirs,
+)
+from nzgmdb.real_time.cmt.launch import CMT_FAILED_STEP_MARKER
+from nzgmdb.real_time.cmt.pipeline import build_event_csv
+
+logger = logging.getLogger(__name__)
+
+RELOCATION_DIRNAME = "relocation"
+
+
+def relocation_inputs(event_dir: Path, event_row: pd.Series) -> tuple[Path, Path, Path]:
+    """
+    Get NZGMDB's phase arrival table, StationXML and miniSEED folders of an event
+
+    Parameters
+    ----------
+    event_dir : Path
+        NZGMDB event directory
+    event_row : pd.Series
+        Event row with evid and datetime
+
+    Returns
+    -------
+    phase_table_ffp : Path
+        phase_arrival_table.csv in the event's flatfiles
+    stationxml_dir : Path
+        StationXML folder of the event
+    mseed_dir : Path
+        miniSEED folder of the event
+    """
+    flatfile_dir = file_structure.get_flatfile_dir(event_dir)
+    year = pd.Timestamp(str(event_row["datetime"])).year
+    return (
+        flatfile_dir / file_structure.PreFlatfileNames.PHASE_ARRIVAL_TABLE,
+        file_structure.get_stationxml_dir(event_dir),
+        file_structure.get_mseed_dir(event_dir, year, str(event_row["evid"])),
+    )
+
+
+def cleanup_v04_runs(output_dir: Path) -> None:
+    """
+    Clean up the baseline and pruning trial folders and delete the Green's function store
+
+    Parameters
+    ----------
+    output_dir : Path
+        Event CMT folder
+    """
+    for run_dir in find_cmt_run_dirs(output_dir / BASELINE_DIRNAME):
+        try:
+            freed = cleanup_cmt_run(run_dir)
+            logger.info("Cleaned up %s, freed %.2f GB", run_dir, freed / 1e9)
+        except (OSError, ValueError) as exc:
+            logger.warning("Could not clean up %s: %s", run_dir, exc)
+    gf_store_dir = output_dir / file_structure.CMTFileNames.GF_STORE
+    if gf_store_dir.is_dir():
+        try:
+            freed = cleanup_gf_store(gf_store_dir)
+            logger.info("Deleted %s (%.2f GB)", gf_store_dir, freed / 1e9)
+        except OSError as exc:
+            logger.warning("Could not delete %s: %s", gf_store_dir, exc)
+    # Travel time grids of the relocation are large and only needed while locating
+    grids_dir = output_dir / RELOCATION_DIRNAME / "grids"
+    if grids_dir.is_dir():
+        shutil.rmtree(grids_dir, ignore_errors=True)
+
+
+def build_v04_timings_df(output_dir: Path, timer: StepTimer) -> pd.DataFrame:
+    """
+    Combine the pipeline step timings with the baseline's BayesISOLA stage timings
+
+    Parameters
+    ----------
+    output_dir : Path
+        Event CMT folder
+    timer : StepTimer
+        Pipeline step timer
+
+    Returns
+    -------
+    timings_df : pd.DataFrame
+        Columns run ("pipeline" or "baseline"), stage, seconds, percent and,
+        for the baseline stages, calls and inclusive_s
+    """
+    pipeline_df = timer.to_dataframe().rename(columns={"step": "stage"})
+    pipeline_df.insert(0, "run", "pipeline")
+    timing_dfs = [pipeline_df]
+    stage_ffp = output_dir / BASELINE_DIRNAME / "results" / STAGE_TIMINGS_FILENAME
+    if stage_ffp.is_file():
+        stage_df = pd.read_csv(stage_ffp).rename(columns={"exclusive_s": "seconds"})
+        stage_df.insert(0, "run", BASELINE_DIRNAME)
+        timing_dfs.append(stage_df)
+    return pd.concat(timing_dfs, ignore_index=True)
+
+
+def run_pipeline_v04(
+    event_id: str,
+    output_dir: Path,
+    event_dir: Path | None = None,
+    event_csv: Path | None = None,
+    real_time: bool = False,
+    threads: int = DEFAULT_THREADS,
+    nz_3dvm_path: Path = DEFAULT_NZ_3DVM_PATH,
+    relocate: bool = True,
+    model_sfile: Path = DEFAULT_SFILE,
+    nll_bin: Path = DEFAULT_NLL_BIN,
+    skip_cleanup: bool = False,
+    slack_thread_ts: str | None = None,
+    slack_summary: str = "",
+    update_seismic_now: bool = False,
+) -> pd.DataFrame:
+    """
+    Relocate one event from its NZGMDB picks and run the BayesISOLA 0.4 CMT
+
+    Parameters
+    ----------
+    event_id : str
+        GeoNet event/public ID
+    output_dir : Path
+        Event CMT output folder (e.g. event_dir/cmt_1d)
+    event_dir : Path, optional
+        NZGMDB event directory holding the phase arrival table, StationXML
+        and miniSEED, by default output_dir.parent
+    event_csv : Path, optional
+        Event CSV (evid, datetime, lat, lon, depth, mag). If None, built from
+        the GeoNet quake API
+    real_time : bool, optional
+        Query GeoNet's near-real-time FDSN client, for just-happened events
+    threads : int, optional
+        Axitra/inversion processes
+    nz_3dvm_path : Path, optional
+        3-D NZ velocity model CSV for the 1-D Axitra models
+    relocate : bool, optional
+        Relocate with NonLinLoc before the CMT, by default True
+    model_sfile : Path, optional
+        3-D velocity model SFile for the relocation
+    nll_bin : Path, optional
+        Folder with the NonLinLoc Grid2Time and NLLoc binaries
+    skip_cleanup : bool, optional
+        Keep all run files, the Green's function store and travel time grids
+    slack_thread_ts : str, optional
+        Slack thread of the event to reply into. If None, no Slack messages
+    slack_summary : str, optional
+        Event summary shown in the Slack thread's parent message
+    update_seismic_now : bool, optional
+        Ask SeismicNow to apply the new CMT solution once finished
+
+    Returns
+    -------
+    selection_df : pd.DataFrame
+        Selection table (baseline and pruning trials), also cmt_selection.csv
+    """
+    matplotlib.use("Agg")
+    event_dir = event_dir or output_dir.parent
+    timer = StepTimer()
+    thread = slack.EventThread(slack_thread_ts, slack_summary)
+    output_dir.mkdir(parents=True, exist_ok=True)
+    try:
+        event_csv_ffp = output_dir / file_structure.CMTFileNames.EVENT_CSV
+        if event_csv is None:
+            build_event_csv(event_id, event_csv_ffp)
+        elif event_csv.resolve() != event_csv_ffp.resolve():
+            shutil.copy(event_csv, event_csv_ffp)
+        event_row = load_event_row(event_id, event_csv_ffp)
+        timer.lap("event_csv")
+
+        relocated_event_csv = None
+        if relocate:
+            start = time.perf_counter()
+            relocated_df = relocate_from_nzgmdb(
+                event_row,
+                *relocation_inputs(event_dir, event_row),
+                output_dir / RELOCATION_DIRNAME,
+                model_sfile=model_sfile,
+                nll_bin=nll_bin,
+            )
+            relocated_event_csv = (
+                output_dir / RELOCATION_DIRNAME / RELOCATED_EVENT_FILENAME
+            )
+            thread.reply(
+                slack.format_relocation(
+                    relocated_df.iloc[0], time.perf_counter() - start
+                )
+            )
+            timer.lap("relocation")
+
+        logger.info("Building the velocity model grid")
+        velocity_model = build_nz_velocity_grid(nz_3dvm_path)
+        timer.lap("velocity_grid")
+
+        thread.reply(
+            f"{slack.CMT_EMOJI} CMT (BayesISOLA 0.4) started: jackknife baseline, "
+            f"then automatic pruning, {threads} threads"
+        )
+        selection_df = run_cmt_v04(
+            event_row,
+            output_dir,
+            velocity_model,
+            real_time=real_time,
+            threads=threads,
+            relocated_event_csv=relocated_event_csv,
+        )
+        timer.lap("run_cmt")
+    except Exception:
+        # Read by real_time.cmt.launch for the Slack failure message
+        last_step = timer.rows[-1]["step"] if timer.rows else "start"
+        print(f"{CMT_FAILED_STEP_MARKER}{last_step}", flush=True)
+        raise
+    finally:
+        if not skip_cleanup:
+            cleanup_v04_runs(output_dir)
+            timer.lap("cleanup")
+        timings_ffp = output_dir / file_structure.CMTFileNames.TIMINGS
+        safe_write_timings(build_v04_timings_df(output_dir, timer), timings_ffp)
+        logger.info(
+            "Timings written to %s (total %s)",
+            timings_ffp,
+            format_duration(timer.to_dataframe()["seconds"].iloc[-1]),
+        )
+
+    if update_seismic_now:
+        seismic_now.update_event_cmt(event_id, thread)
+    return selection_df

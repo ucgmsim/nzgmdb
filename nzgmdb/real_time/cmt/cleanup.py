@@ -19,14 +19,21 @@ CLEANUP_KEEP = {
     "index.html",
     "log.txt",
     "log_green.txt",
+    # BayesISOLA 0.4 pruning audit, written in the baseline run folder
+    "pruning_decision.csv",
+    "pruning_trials.csv",
 }
+
+# BayesISOLA 0.4 pruning trials are run folders inside the baseline run folder
+TRIAL_DIR_PREFIX = "candidate_"
 
 
 def find_cmt_run_dirs(path: Path) -> list[Path]:
     """
     Find all CMT run folders at or below a path.
 
-    A run folder is any folder containing results/solution_summary.csv.
+    A run folder is any folder containing results/solution_summary.csv,
+    including the BayesISOLA 0.4 pruning trials (candidate_*) in a baseline.
 
     Parameters
     ----------
@@ -42,8 +49,8 @@ def find_cmt_run_dirs(path: Path) -> list[Path]:
     for dirpath, dirnames, _ in os.walk(path):
         if (Path(dirpath) / "results" / "solution_summary.csv").is_file():
             run_dirs.append(Path(dirpath))
-            # Don't descend into a run folder (e.g. green/ is huge)
-            dirnames[:] = []
+            # Only descend into pruning trials (e.g. green/ is huge)
+            dirnames[:] = [d for d in dirnames if d.startswith(TRIAL_DIR_PREFIX)]
         else:
             dirnames[:] = [d for d in dirnames if d != CMTFileNames.GF_STORE]
     return sorted(run_dirs)
@@ -67,7 +74,7 @@ def find_gf_store_dirs(path: Path) -> list[Path]:
     for dirpath, dirnames, _ in os.walk(path):
         # Don't descend into run folders (their own green/ is cleaned with the run)
         if (Path(dirpath) / "results" / "solution_summary.csv").is_file():
-            dirnames[:] = []
+            dirnames[:] = [d for d in dirnames if d.startswith(TRIAL_DIR_PREFIX)]
             continue
         if CMTFileNames.GF_STORE in dirnames:
             gf_store_dirs.append(Path(dirpath) / CMTFileNames.GF_STORE)
@@ -96,7 +103,7 @@ def _path_size(path: Path) -> int:
 
 def cleanup_cmt_run(run_dir: Path, dry_run: bool = False) -> int:
     """
-    Delete everything in a CMT run folder except the files in CLEANUP_KEEP and logs.
+    Delete everything in a CMT run folder except the files in CLEANUP_KEEP, logs and pruning trials.
 
     Parameters
     ----------
@@ -115,7 +122,11 @@ def cleanup_cmt_run(run_dir: Path, dry_run: bool = False) -> int:
 
     freed = 0
     for path in sorted(run_dir.iterdir()):
-        if path.name in CLEANUP_KEEP or path.suffix == ".log":
+        if (
+            path.name in CLEANUP_KEEP
+            or path.suffix == ".log"
+            or path.name.startswith(TRIAL_DIR_PREFIX)
+        ):
             continue
         size = _path_size(path)
         freed += size
