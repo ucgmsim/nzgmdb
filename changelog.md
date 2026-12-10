@@ -1,6 +1,6 @@
 # NZGMDB Changelog
 
-## Unreleased
+## Version 4.4.1
 * PhaseNet now runs in-process with a NumPy port of the original model (no separate TensorFlow/conda environment), using the same pre-processing as the SNR step
 * PhaseNet input is resampled to 100 Hz with an anti-alias filter (was linear interpolation) and normalised in 30 s windows (was the whole record); probability series change
 * P picks are guided by the theoretical P arrival (ptime_est) with a fallback, and S picks follow P; new `p_wave_source` column (gross P errors vs GeoNet manual picks 12.7 % → 0.6 % on a test subset)
