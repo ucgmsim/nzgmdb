@@ -32,6 +32,10 @@ points_per_km: 10
 # PhaseNet pick method: ptime_est picks the PhaseNet peak nearest the theoretical P (ptime_est),
 # argmax takes the highest P and S probabilities (the v4.4 pick rule)
 phase_pick_method: ptime_est
+# FDSN event services tried in order to find an event's origin by id (estimate-p-wave)
+event_providers:
+  - GEONET
+  - USGS
 priority_phase_list:
   - P
   - p

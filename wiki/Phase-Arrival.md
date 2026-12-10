@@ -131,6 +131,34 @@ The optional `bypass_records_ffp` parameter allows you to specify custom P-wave 
 
 ---
 
+## 🎯 Picks for a Few Records (`estimate-p-wave`)
+
+To pick a few mseed files without a full NZGMDB run, use `estimate-p-wave`. It writes no batch folders or `prob_series.h5`.
+
+```bash
+run_nzgmdb estimate-p-wave 2016p858951_OTKS_HN_20.mseed [more.mseed ...] [--output-ffp picks.csv] [--xml-dir <dir>]
+```
+
+From Python:
+
+```python
+from nzgmdb.phase_arrival import estimate
+
+picks_df, skipped_df = estimate.estimate_p_wave(mseed_files)
+```
+
+The theoretical P (`ptime_est`) that guides the pick comes from the first of these that is available, and is recorded in `ptime_source`:
+
+1. **An origin you pass in**, used for every record: `--origin-time`, `--origin-lat`, `--origin-lon` and `--origin-depth-km`, or an obspy `Origin` in Python (`origin`)
+2. **A station extraction table** (`--station-extraction-ffp`)
+3. **The event id in the file name**, looked up in the FDSN event services listed in `config.yaml` under `event_providers` (GEONET, then USGS). `ptime_source` gives the provider that had the event
+
+The station location comes from the StationXML in `--xml-dir`, or from the network's FDSN provider (`main_providers_networks` and `tmp_array_providers_networks`). The travel time uses TauP iasp91 and `priority_phase_list`, the same as extraction. If no theoretical P can be found, the P pick falls back to the first PhaseNet peak, and `ptime_source` is `none`.
+
+The output has the phase arrival table columns, plus `ptime_est`, `ptime_phase` and `ptime_source`.
+
+---
+
 ## 📋 Prerequisites
 
 - **MSEED files**: Waveform data must be downloaded and available in the directory structure
