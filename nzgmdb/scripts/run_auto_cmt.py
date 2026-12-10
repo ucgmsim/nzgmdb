@@ -1,5 +1,5 @@
 """
-Run the automated multi-run 1-D CMT pipeline for a single event, and clean up CMT run folders.
+Run the automated relocation + BayesISOLA 0.4 CMT pipeline for a single event, and clean up CMT run folders.
 """
 
 import logging
@@ -8,6 +8,7 @@ from typing import Annotated
 
 import pandas as pd
 import typer
+from auto_cmt.relocate_event import DEFAULT_NLL_BIN, DEFAULT_SFILE
 from auto_cmt.run_cmt import DEFAULT_NZ_3DVM_PATH, DEFAULT_THREADS
 
 from nzgmdb.real_time.cmt import pipeline as cmt_pipeline
@@ -16,10 +17,6 @@ from nzgmdb.real_time.cmt.cleanup import (
     cleanup_gf_store,
     find_cmt_run_dirs,
     find_gf_store_dirs,
-)
-from nzgmdb.real_time.cmt.pipeline import (
-    DEFAULT_OUTLIER_VR_FLOOR,
-    DEFAULT_OUTLIER_Z,
 )
 from qcore import cli
 
@@ -33,26 +30,24 @@ def run_cmt_pipeline(
     event_csv: Annotated[Path | None, typer.Option(exists=True, dir_okay=False)] = None,
     real_time: Annotated[bool, typer.Option(is_flag=True)] = False,
     threads: Annotated[int, typer.Option()] = DEFAULT_THREADS,
-    outlier_z: Annotated[float, typer.Option()] = DEFAULT_OUTLIER_Z,
-    outlier_vr_floor: Annotated[float, typer.Option()] = DEFAULT_OUTLIER_VR_FLOOR,
     nz_3dvm_path: Annotated[
         Path, typer.Option(exists=True, dir_okay=False)
     ] = DEFAULT_NZ_3DVM_PATH,
-    share_work: Annotated[bool, typer.Option()] = True,
     skip_cleanup: Annotated[bool, typer.Option(is_flag=True)] = False,
-    profile: Annotated[bool, typer.Option(is_flag=True)] = False,
     slack_thread_ts: Annotated[str | None, typer.Option()] = None,
     slack_summary: Annotated[str, typer.Option()] = "",
     update_seismic_now: Annotated[bool, typer.Option(is_flag=True)] = False,
+    event_dir: Annotated[Path | None, typer.Option(file_okay=False)] = None,
+    relocate: Annotated[bool, typer.Option()] = True,
+    model_sfile: Annotated[Path, typer.Option(dir_okay=False)] = DEFAULT_SFILE,
+    nll_bin: Annotated[Path, typer.Option(file_okay=False)] = DEFAULT_NLL_BIN,
 ) -> pd.DataFrame:
     """
-    Run the three-run CMT pipeline for one event and select the best solution.
+    Run the CMT pipeline for one event.
 
-    Runs all-stations, then azimuth-control, then a deviatoric inversion
-    without the stations that are VR outliers in both, one after another with
-    all threads each (as auto_cmt.run_event). Each run's figures and report are
-    drawn in the background while the next run starts. The run with the
-    highest variance reduction is selected as soon as all solutions exist.
+    Relocates the event with NonLinLoc from the NZGMDB PhaseNet picks, then
+    runs a BayesISOLA 0.4 collective jackknife baseline and automatic pruning
+    (real_time.cmt.pipeline).
 
     Parameters
     ----------
@@ -67,27 +62,27 @@ def run_cmt_pipeline(
         Query GeoNet's near-real-time FDSN client, for just-happened events.
     threads : int, optional
         Axitra/inversion processes for each run.
-    outlier_z : float, optional
-        Robust z-score magnitude a station must fall below to be an outlier.
-    outlier_vr_floor : float, optional
-        Station VR a station must fall below to be an outlier.
     nz_3dvm_path : Path, optional
         3-D NZ velocity model CSV.
-    share_work : bool, optional
-        Reuse the all_stations waveforms in later runs and share one Green's
-        function store (gf_store/) between runs. Does not change any result.
     skip_cleanup : bool, optional
         Keep all run files and the Green's function store, for debugging.
-    profile : bool, optional
-        Write a cProfile dump for each run to <run>/results/profile.prof.
     slack_thread_ts : str, optional
-        Slack thread of the event to reply into when each run starts and
-        has its solution. If None, no Slack messages are sent.
+        Slack thread of the event to reply into after the relocation and
+        the solution. If None, no Slack messages are sent.
     slack_summary : str, optional
         Event summary shown in the Slack thread's parent message.
     update_seismic_now : bool, optional
         Ask SeismicNow to apply the new CMT solution once the pipeline has
         finished (cmt_selection.csv and figures written), by default False.
+    event_dir : Path, optional
+        NZGMDB event directory with the phase arrival table, StationXML and
+        miniSEED for the relocation, by default output_dir.parent.
+    relocate : bool, optional
+        Relocate with NonLinLoc before the CMT.
+    model_sfile : Path, optional
+        3-D velocity model SFile for the relocation.
+    nll_bin : Path, optional
+        Folder with the NonLinLoc binaries.
 
     Returns
     -------
@@ -98,15 +93,15 @@ def run_cmt_pipeline(
     return cmt_pipeline.run_pipeline(
         event_id,
         output_dir,
+        event_dir=event_dir,
         event_csv=event_csv,
         real_time=real_time,
         threads=threads,
-        outlier_z=outlier_z,
-        outlier_vr_floor=outlier_vr_floor,
         nz_3dvm_path=nz_3dvm_path,
-        share_work=share_work,
+        relocate=relocate,
+        model_sfile=model_sfile,
+        nll_bin=nll_bin,
         skip_cleanup=skip_cleanup,
-        profile=profile,
         slack_thread_ts=slack_thread_ts,
         slack_summary=slack_summary,
         update_seismic_now=update_seismic_now,

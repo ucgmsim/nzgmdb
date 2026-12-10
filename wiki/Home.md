@@ -109,7 +109,7 @@ Data from temporary seismic deployments (IRIS, AUSPASS, ...) is bulk downloaded 
 
 Real-time / standalone:
 - **[Real-Time Runs](https://github.com/ucgmsim/nzgmdb/wiki/Real-Time-Runs)** (Runs the pipeline for new GeoNet events as they happen, with Slack and SeismicNow updates)
-- **[Auto CMT](https://github.com/ucgmsim/nzgmdb/wiki/Auto-CMT)** (Runs the automated multi-run 1-D CMT inversion for an event and selects the best solution, launched by the real-time pipeline or run manually for past events)
+- **[Auto CMT](https://github.com/ucgmsim/nzgmdb/wiki/Auto-CMT)** (Relocates an event with NonLinLoc, then runs the BayesISOLA 0.4 CMT inversion with automatic station pruning, launched by the real-time pipeline or run manually for past events)
 
 ---
 

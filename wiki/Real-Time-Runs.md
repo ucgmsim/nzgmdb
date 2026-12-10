@@ -125,7 +125,7 @@ The real-time code is in the `nzgmdb/real_time/` package. The scripts in `nzgmdb
 | `real_time/pipeline.py` | `run_event` (basic and full passes) and `poll` |
 | `real_time/seismic_now.py` | Every SeismicNow request and the magnitude threshold |
 | `real_time/slack.py` | Slack API calls and the text of every Slack message |
-| `real_time/cmt/pipeline.py` | The Auto CMT runs, outlier stations and selection |
+| `real_time/cmt/pipeline.py` | The Auto CMT: relocation, BayesISOLA 0.4 baseline and pruning |
 | `real_time/cmt/launch.py` | Launches the Auto CMT in the background and reports when it finishes |
 | `real_time/cmt/cleanup.py` | Cleans up CMT run folders and Green's function stores |
 | `scripts/real_time_eq_runs.py` | CLI for `run-event` / `poll-earthquake-data` |

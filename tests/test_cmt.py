@@ -1,5 +1,5 @@
 """
-Tests for the automated CMT pipeline: run folder cleanup, outlier stations and run selection.
+Tests for the automated CMT pipeline: run folder cleanup and Slack summaries.
 """
 
 from pathlib import Path
@@ -8,9 +8,8 @@ import pandas as pd
 import pytest
 
 from nzgmdb.management.file_structure import CMTFileNames
+from nzgmdb.real_time import slack
 from nzgmdb.real_time.cmt import cleanup as cmt_cleanup
-
-cmt_pipeline = pytest.importorskip("nzgmdb.real_time.cmt.pipeline")
 
 
 def make_run_dir(run_dir: Path) -> Path:
@@ -62,6 +61,25 @@ def test_find_cmt_dirs(tmp_path: Path):
     assert cmt_cleanup.find_gf_store_dirs(tmp_path) == [cmt_dir / CMTFileNames.GF_STORE]
 
 
+def test_cleanup_keeps_pruning_trials(tmp_path: Path):
+    """A BayesISOLA 0.4 baseline keeps its pruning trials and audit, each trial is cleaned on its own."""
+    baseline_dir = make_run_dir(tmp_path / "cmt_1d" / "baseline")
+    trial_dir = make_run_dir(baseline_dir / "candidate_C2")
+    (baseline_dir / "pruning_decision.csv").write_text("outcome\nadopt\n")
+    (baseline_dir / "metadata").mkdir()
+    (baseline_dir / "metadata" / "station_selection.csv").write_text("station\nVRZ\n")
+
+    assert cmt_cleanup.find_cmt_run_dirs(tmp_path) == [baseline_dir, trial_dir]
+    for run_dir in cmt_cleanup.find_cmt_run_dirs(tmp_path):
+        cmt_cleanup.cleanup_cmt_run(run_dir)
+
+    assert (baseline_dir / "pruning_decision.csv").is_file()
+    assert (baseline_dir / "metadata" / "station_selection.csv").is_file()
+    assert (trial_dir / "results" / "solution_summary.csv").is_file()
+    assert not (trial_dir / "green").exists()
+    assert not (baseline_dir / "green").exists()
+
+
 def test_cleanup_gf_store_name_check(tmp_path: Path):
     """Only a gf_store folder can be deleted as a Green's function store."""
     (tmp_path / "results").mkdir()
@@ -69,69 +87,53 @@ def test_cleanup_gf_store_name_check(tmp_path: Path):
         cmt_cleanup.cleanup_gf_store(tmp_path / "results")
 
 
-def station_vr(outlier_vr: float | None = None, n_stations: int = 10) -> pd.Series:
-    """
-    Make station VRs around 0.6, with an optional outlier station NZ.BAD.--.
-
-    Parameters
-    ----------
-    outlier_vr : float, optional
-        VR of the outlier station, by default no outlier.
-    n_stations : int, optional
-        Number of normal stations, by default 10.
-
-    Returns
-    -------
-    pd.Series
-        Station VR indexed by station ID.
-    """
-    vr = {f"NZ.S{ix:02d}.--": 0.6 + 0.01 * ix for ix in range(n_stations)}
-    if outlier_vr is not None:
-        vr["NZ.BAD.--"] = outlier_vr
-    return pd.Series(vr)
-
-
-def test_outlier_dropped_when_both_runs_agree():
-    """A station that is an outlier in both runs is dropped."""
-    dropped, station_vr_df, message = cmt_pipeline.find_outlier_stations(
-        station_vr(-3.0), station_vr(-2.5)
+def test_format_cmt_result():
+    """The summary has the pruning outcome and the removed and added stations."""
+    selection_df = pd.DataFrame(
+        [
+            {
+                "run": "baseline",
+                "selected": False,
+                "variance_reduction": 0.55,
+                "dropped_stations": float("nan"),
+                "added_stations": float("nan"),
+                "prune_outcome": "improved",
+                "prune_reason": "",
+            },
+            {
+                "run": "candidate_C1",
+                "selected": True,
+                "variance_reduction": 0.72,
+                "dropped_stations": "NZ.VRZ.10;NZ.HIZ.10",
+                "added_stations": "NZ.BKZ.10",
+                "prune_outcome": "improved",
+                "prune_reason": "VR target reached",
+            },
+        ]
     )
-    assert dropped == ["NZ.BAD.--"]
-    assert station_vr_df["dropped"].sum() == 1
-    assert message == ""
-
-
-def test_outlier_kept_when_one_run_disagrees():
-    """A station that is only an outlier in one run is kept."""
-    dropped, _, _ = cmt_pipeline.find_outlier_stations(
-        station_vr(-3.0), station_vr(0.5)
+    solution = pd.Series(
+        {"Mw": 4.1, "CD": 221.0, "Latitude": -38.9, "Longitude": 174.8}
     )
-    assert dropped == []
+    text = slack.format_cmt_result(selection_df, solution)
+    assert "selected: candidate_C1 (VR 0.72" in text
+    assert "pruning: improved (VR target reached)" in text
+    assert "removed: NZ.VRZ.10, NZ.HIZ.10" in text
+    assert "added: NZ.BKZ.10" in text
 
 
-def test_outlier_kept_with_too_few_stations():
-    """No station is dropped if too few would remain."""
-    n_stations = cmt_pipeline.MIN_STATIONS_AFTER_DROP - 1
-    dropped, station_vr_df, message = cmt_pipeline.find_outlier_stations(
-        station_vr(-3.0, n_stations), station_vr(-3.0, n_stations)
+def test_format_cmt_timing():
+    """The timing summary lists each pipeline step and the slowest stages."""
+    timings_df = pd.DataFrame(
+        [
+            ("pipeline", "relocation", 100.0),
+            ("pipeline", "run_cmt", 300.0),
+            ("pipeline", "total", 400.0),
+            ("baseline", "greens_functions", 60.0),
+            ("baseline", "plots", 90.0),
+            ("baseline", "total", 300.0),
+        ],
+        columns=["run", "stage", "seconds"],
     )
-    assert dropped == []
-    assert not station_vr_df["dropped"].any()
-    assert "Not dropping" in message
-
-
-def test_select_best_run():
-    """The successful run with the highest VR is selected, ties go to the first."""
-    records = [
-        {"run": "all_stations", "status": "ok", "variance_reduction": 0.7},
-        {"run": "azimuth", "status": "ok", "variance_reduction": 0.7},
-        {"run": "drop_outliers_dev", "status": "failed", "variance_reduction": 0.9},
-    ]
-    selection_df = cmt_pipeline.select_best_run(records)
-    assert selection_df["selected"].tolist() == [True, False, False]
-
-
-def test_select_best_run_all_failed():
-    """Nothing is selected when every run failed."""
-    selection_df = cmt_pipeline.select_best_run([{"run": "a", "status": "failed"}])
-    assert not selection_df["selected"].any()
+    text = slack.format_cmt_timing(timings_df)
+    assert "relocation" in text and "run_cmt" in text
+    assert "plots 30%" in text

@@ -425,6 +425,36 @@ def format_below_threshold(mag: float, min_mag: float) -> str:
     return f"below the magnitude threshold (M{mag:.2f} < {min_mag} at 'best' quality)"
 
 
+def format_relocation(relocation: pd.Series, seconds: float) -> str:
+    """
+    Format the reply for a finished NonLinLoc relocation.
+
+    Parameters
+    ----------
+    relocation : pd.Series
+        Row of relocated_event.csv.
+    seconds : float
+        Time the relocation took.
+
+    Returns
+    -------
+    str
+        Relocated hypocentre and its uncertainty, or why it failed.
+    """
+    duration = format_duration(seconds)
+    if relocation["status"] != "located":
+        return (
+            f"📍 Relocation failed after {duration}, CMT starts from the catalogue "
+            f"location: `{relocation['message']}`"
+        )
+    return (
+        f"📍 Relocated in {duration}: depth {relocation['depth']:.1f} "
+        f"± {relocation['depth95_km']:.1f} km (catalogue {relocation['catalogue_depth']:.1f} km), "
+        f"lat {relocation['lat']:.3f}, lon {relocation['lon']:.3f}, "
+        f"{int(relocation['n_stations'])} stations, RMS {relocation['rms_s']:.2f} s"
+    )
+
+
 def format_cmt_launched(pid: int, log_path: Path) -> str:
     """
     Format the reply for a launched CMT pipeline.
@@ -442,84 +472,6 @@ def format_cmt_launched(pid: int, log_path: Path) -> str:
         Reply text.
     """
     return f"{CMT_EMOJI} CMT pipeline launched (pid {pid}), log: {log_path}"
-
-
-def format_cmt_run_started(run_name: str, index: int, n_runs: int, detail: str) -> str:
-    """
-    Format the reply for a CMT run starting.
-
-    Parameters
-    ----------
-    run_name : str
-        Name of the run.
-    index : int
-        Position of the run, from 1.
-    n_runs : int
-        Number of runs.
-    detail : str
-        What is different about the run, e.g. "azimuthal thinning".
-
-    Returns
-    -------
-    str
-        Reply text.
-    """
-    return f"{CMT_EMOJI} CMT run `{run_name}` started ({index}/{n_runs}, {detail})"
-
-
-def format_cmt_run_record(record: dict[str, Any]) -> str:
-    """
-    Format a CMT run's solution for a Slack reply.
-
-    Parameters
-    ----------
-    record : dict
-        Run record after real_time.cmt.pipeline.run_until_solution.
-
-    Returns
-    -------
-    str
-        Run name, time to its solution and its key results, or its error if
-        it failed.
-    """
-    duration = format_duration(record["solution_s"])
-    if record["status"] != "ok":
-        return f"❌ CMT run `{record['run']}` failed after {duration}: `{record['message']}`"
-    message = (
-        f"✅ CMT run `{record['run']}` solution in {duration}: "
-        f"VR {record['variance_reduction']:.2f}, Mw {record['Mw']:.2f}, "
-        f"depth {record['centroid_depth_km']:.1f} km, {record['n_stations']} stations"
-    )
-    if record["on_grid_edge"]:
-        message += " ⚠️ centroid on grid edge"
-    return message
-
-
-def format_cmt_all_solutions(
-    solutions_s: float, selected_run: str, variance_reduction: float
-) -> str:
-    """
-    Format the reply once every CMT run has its solution.
-
-    Parameters
-    ----------
-    solutions_s : float
-        Seconds until all solutions existed.
-    selected_run : str
-        Name of the selected run.
-    variance_reduction : float
-        Variance reduction of the selected run.
-
-    Returns
-    -------
-    str
-        Reply text.
-    """
-    return (
-        f"📌 All CMT solutions in {format_duration(solutions_s)}, "
-        f"selected `{selected_run}` (VR {variance_reduction:.2f}). "
-        "Finishing figures and reports"
-    )
 
 
 def format_cmt_run_statuses(selection_df: pd.DataFrame) -> str:
@@ -558,82 +510,90 @@ def format_cmt_result(selection_df: pd.DataFrame, solution: pd.Series) -> str:
     Returns
     -------
     str
-        Selected run, the other runs' variance reduction, the dropped stations
-        and the solution's moment magnitude, centroid depth and location.
+        Selected solution and its variance reduction, the pruning outcome, the
+        removed and added stations, and the solution's moment magnitude,
+        centroid depth and location.
     """
     selected = selection_df[selection_df["selected"]].iloc[0]
-    others = ", ".join(
-        f"{row.run} {row.variance_reduction:.2f}"
-        if row.status == "ok"
-        else f"{row.run} failed: `{row.message}`"
-        for row in selection_df[~selection_df["selected"]].itertuples()
-    )
-    dropped = selection_df["dropped_stations"].dropna().astype(str)
-    dropped = ", ".join(s for s in dropped if s) or "none"
+    removed = _station_list(selected.get("dropped_stations"))
+    added = _station_list(selected.get("added_stations"))
+    prune = str(selected.get("prune_outcome", "") or "")
+    prune_reason = str(selected.get("prune_reason", "") or "")
+    pruning = f"pruning: {prune}" if prune else "pruning: not run"
+    if prune_reason:
+        pruning += f" ({prune_reason})"
     return (
         f"selected: {selected['run']} (VR {selected['variance_reduction']:.2f}; "
-        f"{others}; dropped: {dropped}). "
+        f"{pruning}; removed: {removed}; added: {added}). "
         f"Mag: {solution['Mw']:.2f}; Depth: {solution['CD']:.2f} km; "
         f"Lat: {solution['Latitude']:.4f}; Lon: {solution['Longitude']:.4f}"
     )
 
 
-def format_cmt_timing(timings_df: pd.DataFrame) -> str:
+def _station_list(value: object) -> str:
     """
-    Summarise the timings of a CMT pipeline.
+    Format a ;-separated station list for Slack.
 
     Parameters
     ----------
-    timings_df : pd.DataFrame
-        The CMT timings.csv table.
+    value : object
+        Cell of cmt_selection.csv, may be NaN or empty.
 
     Returns
     -------
     str
-        Time until all solutions and in total, each run's time to its
-        solution and the slowest stages across all runs (share of the summed
-        run time, figures included).
+        Comma-separated stations, "none" if there are none.
     """
-    is_total = timings_df["stage"] == "total"
+    if not isinstance(value, str):
+        return "none"
+    stations = [s.strip() for s in value.replace(",", ";").split(";") if s.strip()]
+    return ", ".join(stations) or "none"
+
+
+def format_cmt_timing(timings_df: pd.DataFrame) -> str:
+    """
+    Summarise the CMT pipeline timings.
+
+    Parameters
+    ----------
+    timings_df : pd.DataFrame
+        The CMT timings.csv table (run, stage, seconds).
+
+    Returns
+    -------
+    str
+        Time of each pipeline step, the total and the slowest BayesISOLA
+        stages of the baseline.
+    """
     pipeline_df = timings_df[timings_df["run"] == "pipeline"]
-    pipeline_total = pipeline_df.loc[pipeline_df["stage"] == "total", "seconds"]
-    run_totals = timings_df[is_total & (timings_df["run"] != "pipeline")]
-
-    # Runs are sequential, each pipeline "run_<name>" step is its time to solution
-    run_steps = pipeline_df[pipeline_df["stage"].str.startswith("run_")]
-    runs = ", ".join(
-        f"{row.stage.removeprefix('run_')} {format_duration(row.seconds)}"
-        for row in run_steps.itertuples()
+    is_total = pipeline_df["stage"] == "total"
+    steps = ", ".join(
+        f"{row.stage} {format_duration(row.seconds)}"
+        for row in pipeline_df[~is_total].itertuples()
     )
-    # All solutions exist once the best run is selected
-    steps = pipeline_df["stage"].tolist()
-    solutions = (
-        format_duration(
-            pipeline_df["seconds"].iloc[: steps.index("selection") + 1].sum()
-        )
-        if "selection" in steps
-        else "?"
-    )
+    pipeline_total = pipeline_df.loc[is_total, "seconds"]
+    total = format_duration(pipeline_total.iloc[0]) if len(pipeline_total) else "?"
 
-    # Slowest stages summed over the runs
+    # Slowest BayesISOLA stages of the baseline
     stages_df = timings_df[
         (timings_df["run"] != "pipeline")
         & ~timings_df["stage"].isin(["total", "cleanup"])
     ]
+    run_seconds = max(
+        timings_df.loc[
+            (timings_df["run"] != "pipeline") & (timings_df["stage"] == "total"),
+            "seconds",
+        ].sum(),
+        1e-9,
+    )
     stage_seconds = (
         stages_df.groupby("stage")["seconds"].sum().nlargest(TIMING_TOP_STAGES)
     )
-    run_seconds = max(run_totals["seconds"].sum(), 1e-9)
     stages = ", ".join(
         f"{stage} {100 * seconds / run_seconds:.0f}%"
         for stage, seconds in stage_seconds.items()
     )
-
-    total = format_duration(pipeline_total.iloc[0]) if len(pipeline_total) else "?"
-    return (
-        f"Timing: all solutions {solutions}, total with figures {total} "
-        f"(to solution: {runs}); slowest stages: {stages}"
-    )
+    return f"Timing: total {total} ({steps}); slowest stages: {stages}"
 
 
 def format_cmt_completed(

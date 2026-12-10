@@ -1,125 +1,119 @@
 # Auto CMT
 
-`nzgmdb/scripts/run_auto_cmt.py` (CLI) with `nzgmdb/real_time/cmt/` (logic) runs an automated 1-D centroid moment tensor (CMT) inversion for one event. It runs the inversion three ways and keeps the best solution. The inversion itself comes from the [`cmt_solutions`](https://github.com/ucgmsim/cmt_solutions) package (`auto_cmt.run_cmt`), which uses BayesISOLA.
+`nzgmdb/scripts/run_auto_cmt.py` (CLI) with `nzgmdb/real_time/cmt/` (logic) runs an automated 1-D centroid moment tensor (CMT) inversion for one event. It first relocates the event with NonLinLoc in the 3-D NZ velocity model, then runs one BayesISOLA 0.4 inversion from the relocated start (the "baseline") and lets BayesISOLA's automatic pruning try removing or adding stations. The inversion comes from the [`cmt_solutions`](https://github.com/ucgmsim/cmt_solutions) package (`auto_cmt.relocate_event` and `auto_cmt.run_v04`).
 
-The real-time pipeline (`real_time_eq_runs.py`) launches it in the background once an event is finalised in SeismicNow, and posts the result to the event's Slack thread. You can also run it by hand for any past event.
+The real-time pipeline (`real_time_eq_runs.py`) launches it in the background once an event is finalised in SeismicNow, and posts the result to the event's Slack thread. You can also run it by hand for any past event NZGMDB has processed.
 
 ## Workflow
 
-| Run | Folder | Stations | Azimuth control | Deviatoric |
-|-----|--------|----------|-----------------|------------|
-| 1 | `all_stations` | all stations in the search radius | off | no |
-| 2 | `azimuth` | azimuth-thinned (min 3 occupied 45° sectors, max 2 per sector, min 5 stations) | on | no |
-| 3 | `drop_outliers_dev` | all stations minus outliers found in **both** runs 1 and 2 | off | yes |
-
-1. Runs 1 and 2 run in parallel, then run 3 runs.
-2. The run with the highest overall variance reduction (VR) is selected, and its `cmt_solution.csv` is copied to the top-level output folder. If two runs tie, the earlier run in the table wins.
-3. Each successful run is cleaned up as soon as it finishes (see [Cleanup](#cleanup)).
-
-### Outlier stations
-
-- A station's VR is the mean VR over its used components, taken from `results/station_df.csv`.
-- In each run, a station is an outlier when **both** of these hold:
-  - its robust z-score, `(vr - median) / (1.4826 * MAD)`, is below `-outlier_z` (default 5.0);
-  - its VR is below `outlier_vr_floor` (default -1.0), meaning the residual is larger than the data.
-- Only stations that are outliers in both run 1 and run 2 are dropped, since being bad in both points to a problem with the station itself.
-- Nothing is dropped in these cases (run 3 still runs):
-  - dropping would leave fewer than 5 stations;
-  - run 1 or run 2 failed.
-
-For example, on the 2013 Cook Strait event the all-stations median VR is 0.07. TON8 has a VR of -319 and is dropped. HIZ (VR -0.57, z -6.6) is kept because its VR is above the -1.0 floor.
+1. **Relocation** (`auto_cmt.relocate_event`)
+   - Uses NZGMDB's own PhaseNet picks from `flatfiles/phase_arrival_table.csv`, so PhaseNet does not run again. It keeps one record per station (HH, then BH, HN, BN) and picks with score ≥ 0.30 (P) and ≥ 0.20 (S).
+   - Screens the picks against iasp91 (max residual 5 s for P, 8 s for S), then locates with NonLinLoc (EDT_OT_WT) in travel-time grids built from the NZCVM SFile.
+   - Writes `relocation/relocated_event.csv`. If it fails, the catalogue location is kept.
+2. **Using the relocation** (`auto_cmt.relocation.apply_relocation`)
+   - The epicentre is used when at least 4 stations located it and the 95% horizontal ellipse is ≤ 60 km.
+   - The depth is used when its 95% interval is ≤ 10 km and it is ≥ 3 km. The decision is in `relocation_decision.csv`.
+   - The centroid depth search is ± max(2 × depth95, 10 km) around the relocated depth, or 0.3–3 × the catalogue depth when the depth is not used.
+3. **Baseline** (BayesISOLA 0.4 `run_auto_cmt`)
+   - Waveform QC removes clipped, gappy and flatlined stations, and mouse detection removes glitched components.
+   - Azimuth control keeps at most 3 stations per sector (min 2 sectors). The rest become reserves with Green's functions computed.
+   - A collective station jackknife checks whether the mechanism is stable (`consensus`, `ambiguous`, …).
+4. **Pruning** (`BayesISOLA.cmt_prune.auto_prune`, VR target 0.70)
+   - Tries removing stations that disagree with the consensus and adding reserves, as trials in `baseline/candidate_C#/`.
+   - A trial is kept only if it improves the solution. The decision is in `baseline/pruning_decision.csv`.
+5. The selected solution is written to `cmt_solution.csv`, and every run (baseline and trials) to `cmt_selection.csv`.
 
 ### Inversion settings
 
-These are set in `auto_cmt.run_cmt.run_cmt_inversion`:
+These are the v0.4 notebook settings, in `auto_cmt.run_v04.V04_CMT_SETTINGS`:
 
 | Setting | Value |
 |---|---|
-| Frequency band | 0.02–0.06 Hz |
-| Location / time uncertainty | 3.0 km / 3.0 s |
-| Horizontal grid step | 1 km for M ≤ 5.0, otherwise 2 km |
-| Station jackknife | on, min 4 stations |
-| Threads | 12 per run |
+| Frequency band | 0.04–0.08 Hz for M < 5, 0.02–0.05 Hz for M ≥ 5 |
+| Location / time uncertainty | 6.0 km / 4.0 s |
+| Grid step | 1 km horizontal and vertical, adaptive grid |
+| Waveform QC | clipping (ClipNet 0.5), gaps, flatline, mouse detection |
+| Azimuth control | max 3 stations per sector, min 2 sectors, min 4 stations |
+| Jackknife | collective, consensus at 2/3 of stations within 20° Kagan |
+| Inversion | deviatoric, noise covariance with cross-covariance |
 
 ## Usage
 
 ```bash
-# Past event: the event CSV is built from the GeoNet quake API
-python -m nzgmdb.scripts.run_auto_cmt run-cmt-pipeline 2013p543824 /path/out/2013p543824/cmt_1d
-
-# Past event already processed by NZGMDB: reuse its source table
-python -m nzgmdb.scripts.run_auto_cmt run-cmt-pipeline 2013p543824 /path/event_dir/cmt_1d \
-    --event-csv /path/event_dir/flatfiles/earthquake_source_table_geonet.csv
+# Event already processed by NZGMDB (phase arrival table, StationXML and miniSEED in event_dir)
+python -m nzgmdb.scripts.run_auto_cmt run-cmt-pipeline 2026p889813 /path/event_dir/cmt_1d \
+    --event-csv /path/event_dir/flatfiles/earthquake_source_table.csv
 
 # Just-happened event: use GeoNet's near-real-time FDSN service
 python -m nzgmdb.scripts.run_auto_cmt run-cmt-pipeline <event_id> <event_dir>/cmt_1d --event-csv <csv> --real-time
+
+# Without relocation (catalogue start)
+python -m nzgmdb.scripts.run_auto_cmt run-cmt-pipeline <event_id> <event_dir>/cmt_1d --no-relocate
 ```
 
 | Option | Default | Description |
 |---|---|---|
 | `--event-csv` | built from GeoNet | Event CSV (`evid, datetime, lat, lon, depth, mag`) |
+| `--event-dir` | parent of the output folder | NZGMDB event folder with the picks, StationXML and miniSEED for the relocation |
+| `--relocate` / `--no-relocate` | on | Relocate with NonLinLoc first |
+| `--model-sfile` | `/scratch/joel_tmp/reloc/vm/nz_gmdb_1km_300km_ep_q.sfile` | 3-D velocity model SFile for the relocation |
+| `--nll-bin` | `/scratch/joel_tmp/reloc/NonLinLoc/src/bin` | NonLinLoc binaries |
 | `--real-time` | off | Use GeoNet's near-real-time FDSN service |
-| `--threads` | 16 | Axitra threads per run |
-| `--outlier-z` | 5.0 | Robust z-score threshold for outliers |
-| `--outlier-vr-floor` | -1.0 | Station VR threshold for outliers |
-| `--nz-3dvm-path` | bundled `nz3dvm_2p3.csv` | 3-D NZ velocity model |
-| `--share-work` / `--no-share-work` | on | Reuse the all_stations waveforms in later runs and share one Green's function store (`gf_store/`) between runs. Does not change any result |
+| `--threads` | 16 | Axitra/inversion processes |
+| `--nz-3dvm-path` | bundled `nz3dvm_2p3.csv` | 3-D NZ velocity model for the 1-D station models |
 | `--skip-cleanup` | off | Keep all run files, for debugging |
-| `--profile` | off (on for real-time launches) | Write a cProfile dump per run to `<run>/results/profile.prof` |
-| `--slack-thread-ts` | none | Slack thread of the event to reply into when each run starts and has its solution. No Slack messages without it |
+| `--slack-thread-ts` | none | Slack thread of the event to reply into after the relocation and the solution. No Slack messages without it |
 | `--slack-summary` | empty | Event summary shown in the Slack thread's parent message |
 | `--update-seismic-now` | off | Ask SeismicNow to apply the new CMT solution once the pipeline has finished |
 
-Slack messages need the `SLACK_BOT_TOKEN` and `SLACK_CHANNEL` environment variables. Without them, Slack calls are logged as failures and skipped, and the pipeline carries on. See [Real-Time Runs](Real-Time-Runs.md).
+Slack messages need the `SLACK_BOT_TOKEN` and `SLACK_CHANNEL` environment variables. Without them, Slack calls are logged as failures and skipped, and the pipeline carries on.
 
-Disk use peaks at roughly 2 × 40 GB while runs 1 and 2 are running at the same time. Most of that is the Green's functions.
+BayesISOLA 0.4.0 needs numpy < 2.5 (`np.linalg.eig` returns complex values from 2.5), so NZGMDB pins `numpy==2.4.6` until that is fixed (ucgmsim/cmt_solutions#29).
 
 ## Outputs
 
 ```
 cmt_1d/
-├── all_stations/        # run 1 (cleaned)
-├── azimuth/             # run 2 (cleaned)
-├── drop_outliers_dev/   # run 3 (cleaned)
-├── event.csv            # event row used
-├── station_vr.csv       # per-station VR, z-score and outlier flags for runs 1 and 2
-├── cmt_selection.csv    # one row per run: status, VR, Mw, depth, dropped stations, selected
-├── cmt_solution.csv     # copy of the selected run's solution
-├── gf_store/            # shared Green's function store (with --share-work, cleaned)
-├── timings.csv          # pipeline step timings + each run's BayesISOLA stage timings
-└── cmt_1d_run.log       # pipeline log (real-time launches only)
+├── event.csv                # event row used
+├── relocation/
+│   ├── relocated_event.csv  # relocated hypocentre, 95% intervals, quality
+│   ├── stations.csv, skipped_records.csv
+│   ├── picks/               # pick candidates, screening and selected picks
+│   ├── network/             # NonLinLoc run: arrival residuals, scatter, hyp files
+│   └── figures/             # location map, sections, residuals
+├── relocation_decision.csv  # whether the relocated epicentre / depth were used, and why
+├── baseline/                # BayesISOLA 0.4 baseline run (cleaned)
+│   ├── metadata/            # station_selection.csv (QC, azimuth sectors, reserves), mouse_qc.csv
+│   ├── results/             # solution, station_df, jackknife tables, timings
+│   ├── pruning_decision.csv, pruning_trials.csv
+│   └── candidate_C#/        # pruning trials (cleaned)
+├── cmt_selection.csv        # baseline and trials: VR, Mw, depth, stability, removed/added stations, selected
+├── cmt_solution.csv         # the selected solution
+├── timings.csv              # pipeline step timings + the baseline's BayesISOLA stage timings
+└── cmt_1d_run.log           # pipeline log (real-time launches only)
 ```
 
-Each run folder has its own `cmt_run.log` with that run's full output. Its `results/` folder also has `timings.csv`, and `profile.prof` when profiling is on.
+## Timing
 
-## Timing and profiling
+`cmt_1d/timings.csv` combines:
 
-`cmt_1d/timings.csv` combines two sets of timings:
+- **`run = pipeline` rows:** event CSV, relocation, velocity grid, CMT (baseline and pruning) and the total.
+- **`run = baseline` rows:** BayesISOLA stage timings from `cmt_solutions` (download, Green's functions, MT inversion, jackknife, plots, …).
 
-- **`run = pipeline` rows:** event CSV, velocity grid, the parallel all-stations/azimuth runs, outlier detection, the drop-outliers run, selection and the total.
-- **One block per run:** BayesISOLA stage timings from `cmt_solutions` (download, Green's functions, MT inversion, jackknife, plots, …), plus that run's cleanup time. `seconds` is exclusive time (nested stages are not double counted), and `percent` is the share of that run's total.
+For real-time events the Slack completion message adds a timing line, e.g. `Timing: total 7m32s (relocation 1m43s, run_cmt 5m49s); slowest stages: plots 20%, greens_functions 17%`. On 2026p889813 the whole pipeline took about 7.5 minutes on Hypocentre with 16 threads.
 
-For real-time events the Slack completion message adds a timing line, e.g. `Timing: total 1h42m (all_stations 50m, azimuth 48m, drop_outliers_dev 52m); slowest stages: greens_functions 61%, mt_inversion 18%, plots 9%`.
-
-The NZGMDB part of the real-time run (`real_time_eq_runs.py run-event`, up to the CMT launch) writes its own timings to `<event_dir>/nzgmdb_timings.csv`, one row per pipeline step. With `--profile` (the default) it also writes a cProfile dump of the main process to `<event_dir>/nzgmdb_profile.prof`. Steps that run in worker pools or conda subprocesses show up there only as waiting time, so use `nzgmdb_timings.csv` to see which step is slow.
-
-View any profile with:
-
-```bash
-snakeviz <path>/profile.prof
-```
-
-If a run fails, its error is recorded in `cmt_selection.csv` and the other runs carry on. The command only fails (non-zero exit) if all three runs fail.
+The NZGMDB part of the real-time run (`real_time_eq_runs.py run-event`, up to the CMT launch) writes its own timings to `<event_dir>/nzgmdb_timings.csv`.
 
 ## Cleanup
 
 Each successful run is cleaned automatically. Cleanup keeps:
 
-- `results/`, `figures/` and `html/`
-- `cmt_solution.csv`, `report.html` and `index.html`
+- `results/`, `figures/`, `html/` and `metadata/`
+- `cmt_solution.csv`, `report.html`, `index.html`, `pruning_decision.csv` and `pruning_trials.csv`
 - `log.txt`, `log_green.txt` and any `*.log` file
+- the pruning trials (`candidate_*/`), each cleaned the same way
 
-Everything else is deleted, including `green/` (around 40 GB), `raw/`, `mouse/`, `input/`, `metadata/` and the top-level PNGs. Failed runs are left untouched so you can debug them.
+Everything else is deleted, including `green/` (around 10–40 GB), `raw/`, `mouse/`, `input/` and the top-level PNGs. The shared `gf_store/` and the relocation's travel-time grids (`relocation/grids/`, about 3 GB) are deleted too. Failed runs are left untouched so you can debug them.
 
 To clean up past runs, point the command at a single run folder, an event's `cmt_1d` folder or a whole folder of events. It cleans every folder containing `results/solution_summary.csv`:
 
