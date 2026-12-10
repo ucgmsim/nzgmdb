@@ -12,7 +12,6 @@ from IM.ims import IM
 from nzgmdb.calculation import aftershocks, distances, fmax, ims, snr
 from nzgmdb.data_processing import merge_flatfiles, process_observed, quality_db
 from nzgmdb.data_retrieval import geonet, sites, tect_domain, waveform_extraction
-from nzgmdb.gmc import features as gmc_features
 from nzgmdb.management import config as cfg
 from nzgmdb.management import file_structure
 from nzgmdb.phase_arrival import gen_phase_arrival_table
@@ -419,30 +418,6 @@ def calc_fmax(
 
 
 @cli.from_docstring(app)
-def gen_ko_matrices(
-    output_dir: Annotated[Path, typer.Argument(file_okay=False)],
-    sizes: Annotated[
-        list[int],
-        typer.Option(callback=lambda x: [] if x is None else x),
-    ] = None,
-):
-    """
-    Generate the Konno-Ohmachi matrices needed by the GMC step.
-
-    Parameters
-    ----------
-    output_dir : Path
-        Directory to save the KO_<size>.npy files to.
-    sizes : list[int], optional
-        Matrix sizes to make, repeat the option for each size
-        (default is 512 to 32768).
-    """
-    gmc_features.generate_ko_matrices(
-        output_dir, tuple(sizes) if sizes else gmc_features.KO_MATRIX_SIZES
-    )
-
-
-@cli.from_docstring(app)
 def process_records(
     main_dir: Annotated[
         Path,
@@ -759,13 +734,6 @@ def run_full_nzgmdb(
             file_okay=False,
         ),
     ],
-    ko_matrix_path: Annotated[
-        Path,
-        typer.Argument(
-            exists=True,
-            file_okay=False,
-        ),
-    ],
     n_procs: Annotated[int, typer.Option()] = 1,
     checkpoint: Annotated[
         bool,
@@ -875,8 +843,6 @@ def run_full_nzgmdb(
         The end date to filter the earthquake data.
     nzcvm_data_ffp : Path
         The full file path to the nzcvm_data repository that stores the basin information.
-    ko_matrix_path : Path
-        Path to the ko matrix directory
     n_procs : int, optional
         The number of processes to use (default is 1).
     checkpoint : bool, optional
@@ -1083,7 +1049,6 @@ def run_full_nzgmdb(
         )
         run_gmc.run_gmc_processing(
             main_dir,
-            ko_matrix_path,
             gmc_n_procs,
             gmc_n_batches,
             bypass_records_ffp=bypass_records_ffp,

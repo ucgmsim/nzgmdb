@@ -55,7 +55,6 @@ def get_gmc_errors(batch_dirs: list[Path]) -> pd.DataFrame:
 def extract_batch_features(
     mseed_batch: list[Path],
     xml_dir: Path,
-    ko_matrices_dir: Path,
     phase_table: pd.DataFrame,
     prob_series_ffp: Path,
 ) -> tuple[dict[str, pd.DataFrame], pd.DataFrame]:
@@ -68,8 +67,6 @@ def extract_batch_features(
         The mseed files to process.
     xml_dir : Path
         The directory containing the NET.STA.xml station files.
-    ko_matrices_dir : Path
-        The directory containing the KO matrices.
     phase_table : pd.DataFrame
         The phase arrival table indexed by record_id.
     prob_series_ffp : Path
@@ -89,7 +86,7 @@ def extract_batch_features(
         print(f"Processing record {record_id}, {ix + 1}/{len(mseed_batch)}")
         try:
             record_features = features.get_record_features(
-                mseed_ffp, xml_dir, ko_matrices_dir, phase_table, prob_series_ffp
+                mseed_ffp, xml_dir, phase_table, prob_series_ffp
             )
         except features.GMCFeatureError as ex:
             print(f"Record {record_id} - {ex}")
@@ -169,7 +166,6 @@ def predict_features(feature_dfs: dict[str, pd.DataFrame]) -> pd.DataFrame:
 def process_batch(
     mseed_batch: list[Path],
     gmc_dir: Path,
-    ko_matrices_dir: Path,
     phase_arrival_table_ffp: Path,
     prob_series_ffp: Path,
     xml_dir: Path,
@@ -184,8 +180,6 @@ def process_batch(
         The list of mseed files to process.
     gmc_dir : Path
         The directory to store the GMC results for the current batch.
-    ko_matrices_dir : Path
-        The directory containing the KO matrices.
     phase_arrival_table_ffp : Path
         The full file path to the phase arrival table
     prob_series_ffp : Path
@@ -226,7 +220,7 @@ def process_batch(
                 .set_index("record_id")
             )
             feature_dfs, skipped_df = extract_batch_features(
-                mseed_batch, xml_dir, ko_matrices_dir, phase_table, prob_series_ffp
+                mseed_batch, xml_dir, phase_table, prob_series_ffp
             )
             for comp, ffp in feature_ffps.items():
                 feature_dfs[comp].to_csv(ffp, index_label="record_id")
@@ -259,13 +253,6 @@ def run_gmc_processing(
     main_dir: Annotated[
         Path,
         typer.Argument(
-            file_okay=False,
-        ),
-    ],
-    ko_matrices_dir: Annotated[
-        Path,
-        typer.Argument(
-            exists=True,
             file_okay=False,
         ),
     ],
@@ -307,8 +294,6 @@ def run_gmc_processing(
     ----------
     main_dir : Path
         The main directory for gmdb.
-    ko_matrices_dir : Path
-        Directory for KO matrices.
     n_procs : int, optional
         Number of processes to use for multiprocessing (default is 1).
     gmc_n_batches : int, optional
@@ -365,7 +350,6 @@ def run_gmc_processing(
     # Create a partial function with common arguments pre-filled
     process_partial = functools.partial(
         process_batch,
-        ko_matrices_dir=ko_matrices_dir,
         phase_arrival_table_ffp=phase_arrival_table_ffp,
         prob_series_ffp=prob_series_ffp,
         xml_dir=file_structure.get_stationxml_dir(main_dir),

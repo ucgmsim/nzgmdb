@@ -13,12 +13,11 @@ Both parts run inside the NZGMDB environment, so no `gm_classifier` checkout or 
 To run GMC processing, use the following Python script:
 
 ```bash
-python -m nzgmdb.scripts.run_gmc <main_dir> <ko_matrices_dir> --n-procs <n_procs> --gmc-n-batches <n_batches> --waveform-dir <waveform_dir> --output-dir <output_dir> --bypass-records-ffp <bypass_records_ffp>
+python -m nzgmdb.scripts.run_gmc <main_dir> --n-procs <n_procs> --gmc-n-batches <n_batches> --waveform-dir <waveform_dir> --output-dir <output_dir> --bypass-records-ffp <bypass_records_ffp>
 ```
 
 **Required Parameters:**
 - **<main_dir>** - The main directory for NZGMDB output
-- **<ko_matrices_dir>** - Directory containing pre-generated Konno-Ohmachi matrices (see below)
 
 **Optional Parameters:**
 - **--n-procs** - Number of processes for parallel processing (default: 1)
@@ -30,7 +29,7 @@ python -m nzgmdb.scripts.run_gmc <main_dir> <ko_matrices_dir> --n-procs <n_procs
 
 **Example:**
 ```bash
-python -m nzgmdb.scripts.run_gmc nzgmdb_output/ ~/ko_matrices/ --n-procs 4
+python -m nzgmdb.scripts.run_gmc nzgmdb_output/ --n-procs 4
 ```
 
 This will create the following output files:
@@ -44,13 +43,9 @@ nzgmdb_output/gmc/batch_*/gmc_skipped_records.csv
 
 ### 🔹 KO matrices
 
-The features use Konno-Ohmachi smoothing (bandwidth 30) with pre-computed matrices, one per FFT size. Make them once with:
+The features use Konno-Ohmachi smoothing with bandwidth 30, one matrix per FFT size. No KO matrix files are needed: each worker builds the matrices it needs with [IM_calculation](https://github.com/ucgmsim/IM_calculation) (`IM.konno_ohmachi.MatrixStore`) the first time a size comes up, and keeps them for the rest of its batch. They match the gm_classifier `KO_<size>.npy` files to float32 precision.
 
-```bash
-python -m nzgmdb.scripts.run_nzgmdb gen-ko-matrices ~/ko_matrices/
-```
-
-This makes `KO_512.npy` to `KO_32768.npy` (the same files as gm_classifier `gen_konno_matrices.py`, so existing folders can be reused). Pass `--sizes` to make only some sizes. Records that need a size that is not in the folder are skipped with reason `missing_ko_matrix`. The matrices are memory mapped, so worker processes share them.
+Building one takes ~0.8 s for 8192 frequencies (256 MB) and ~3 s for 16384 (1 GB). Matrices bigger than the memory budget (2 GB per worker by default, `IM_CALCULATION_KO_MEMORY_BUDGET` in bytes) are written to a temporary file in `IM_CALCULATION_SCRATCH_DIR` (default the system temp folder) and memory mapped. A record whose matrix fits in neither is skipped with reason `ko_matrix_too_large`.
 
 ---
 
@@ -59,7 +54,6 @@ This makes `KO_512.npy` to `KO_32768.npy` (the same files as gm_classifier `gen_
 The GMC step requires the following inputs from previous pipeline steps:
 - **[Waveform Extraction](Waveform-Extraction.md)** - Provides MSEED waveform files and the `NET.STA.xml` station files
 - **[Phase Arrival](Phase-Arrival.md)** - Generates the phase arrival table and probability series files
-- **KO matrices** - See above
 
 ---
 
@@ -80,7 +74,7 @@ For each record in a batch:
 - **Response Removal** - The response (or sensitivity, if the response is not consistent) is removed using the station xml, giving acceleration in g. Broadband records are pre-filtered and differentiated from velocity
 - **Pre-processing** - Each component is demeaned and detrended
 - **P-wave Arrival** - P and S picks come from the phase arrival table and the PhaseNet probability series from `prob_series.h5`. Records missing from either are re-run through PhaseNet
-- **Konno-Ohmachi Smoothing** - Signal and pre-event noise spectra are smoothed with the KO matrices to get the SNR
+- **Konno-Ohmachi Smoothing** - Signal and pre-event noise spectra are smoothed with the Konno-Ohmachi matrices to get the SNR
 - **Multi-component Analysis** - Extracts features for X, Y and Z components:
   - Amplitude ratios (pre-event noise, head and tail to PGA), significant durations
   - SNR and FAS ratios, and the SNR at 100 frequencies between 0.01 and 25 Hz (input to the model's SNR branch)
@@ -145,7 +139,7 @@ Located in the flatfiles directory with the following columns:
 - `gmc_skipped_records.csv` - Records in this batch with no features and the reason
 
 **Summary of Skipped Records (`flatfiles/gmc_skipped_records.csv`):**
-- `record_id` and `reason` for every record with no features. Reasons: `early_p_pick`, `short_signal_duration`, `pga_zero`, `missing_ko_matrix`, `missing_response`, `remove_sensitivity`, `differentiate`, `missing_components`, `components_lengths`, `dt`, `record_duration`, `empty`, `unknown` (the traceback is printed in the run output)
+- `record_id` and `reason` for every record with no features. Reasons: `early_p_pick`, `short_signal_duration`, `pga_zero`, `ko_matrix_too_large`, `missing_response`, `remove_sensitivity`, `differentiate`, `missing_components`, `components_lengths`, `dt`, `record_duration`, `empty`, `unknown` (the traceback is printed in the run output)
 
 ---
 

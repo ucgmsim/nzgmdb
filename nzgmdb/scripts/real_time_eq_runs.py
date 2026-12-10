@@ -19,7 +19,6 @@ app = typer.Typer(pretty_exceptions_enable=False)
 def run_event(
     event_id: Annotated[str, typer.Argument()],
     event_dir: Annotated[Path, typer.Argument(exists=True, file_okay=False)],
-    ko_matrix_path: Annotated[Path, typer.Argument(exists=True, file_okay=False)],
     nzcvm_data_ffp: Annotated[Path, typer.Argument(exists=True, file_okay=False)],
     add_seismic_now: Annotated[bool, typer.Option(is_flag=True)] = False,
     machine: Annotated[
@@ -39,8 +38,6 @@ def run_event(
         The event ID.
     event_dir : Path
         The directory for the event to output to.
-    ko_matrix_path : Path
-        Path to the KO matrix directory.
     nzcvm_data_ffp : Path
         Path to the nzcvm_data repository that stores the basin information.
     add_seismic_now : bool, optional
@@ -60,7 +57,6 @@ def run_event(
     return pipeline.run_event(
         event_id,
         event_dir,
-        ko_matrix_path,
         nzcvm_data_ffp,
         add_seismic_now,
         machine,
@@ -71,7 +67,6 @@ def run_event(
 @cli.from_docstring(app)
 def poll_earthquake_data(
     main_dir: Annotated[Path, typer.Argument(exists=True, file_okay=False)],
-    ko_matrix_path: Annotated[Path, typer.Argument(exists=True, file_okay=False)],
     nzcvm_data_ffp: Annotated[Path, typer.Argument(exists=True, file_okay=False)],
     add_seismic_now: Annotated[bool, typer.Option(is_flag=True)] = False,
     machine: Annotated[
@@ -92,8 +87,6 @@ def poll_earthquake_data(
     ----------
     main_dir : Path
         The main directory for earthquake event data.
-    ko_matrix_path : Path
-        Path to the KO matrix directory.
     nzcvm_data_ffp : Path
         File path to the nzcvm data directory.
     add_seismic_now : bool, optional
@@ -105,7 +98,6 @@ def poll_earthquake_data(
     """
     pipeline.poll(
         main_dir,
-        ko_matrix_path,
         nzcvm_data_ffp,
         add_seismic_now,
         machine,

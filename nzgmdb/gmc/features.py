@@ -3,7 +3,8 @@ GMC feature extraction for a three component mseed record.
 
 Port of the gm_classifier feature extraction (scalar, SNR, malfunction and multiple
 earthquake features) so it runs in the NZGMDB environment. Feature values match the
-gm_classifier version for the same record, phase picks and Konno-Ohmachi matrices.
+gm_classifier version for the same record and phase picks. The Konno-Ohmachi
+matrices are built by IM_calculation instead of read from KO_<size>.npy files.
 """
 
 import math
@@ -15,19 +16,21 @@ import h5py
 import numpy as np
 import pandas as pd
 from obspy import Inventory, Stream, UTCDateTime, read, read_inventory
-from obspy.signal.konnoohmachismoothing import calculate_smoothing_matrix
 from scipy import signal
 from scipy.integrate import cumulative_trapezoid
 from scipy.interpolate import interp1d
 
+from IM import konno_ohmachi
 from nzgmdb.data_processing import waveform_manipulation
 from nzgmdb.gmc import gmc_numpy
 from nzgmdb.phase_arrival import run_phasenet
 
 G = 9.80665
-KONNO_MATRIX_FILENAME_TEMPLATE = "KO_{}.npy"
-# Matrix sizes made by generate_ko_matrices, records up to ~327 s at 200 Hz
-KO_MATRIX_SIZES = (512, 1024, 2048, 4096, 8192, 16384, 32768)
+# Konno-Ohmachi bandwidth the GMC model was trained with
+KO_BANDWIDTH = 30.0
+# Smoothing matrices, built on first use per size (once per process). Large ones are
+# spilled to a temporary file, see IM.konno_ohmachi.MatrixStore for the env variables
+KO_MATRICES = konno_ohmachi.MatrixStore()
 
 
 class GMCSkipReason(StrEnum):
@@ -44,7 +47,7 @@ class GMCSkipReason(StrEnum):
     PGA_ZERO = "pga_zero"
     EARLY_P_PICK = "early_p_pick"
     SHORT_SIGNAL_DURATION = "short_signal_duration"
-    MISSING_KO_MATRIX = "missing_ko_matrix"
+    KO_MATRIX_TOO_LARGE = "ko_matrix_too_large"
     UNKNOWN = "unknown"
 
 
@@ -85,63 +88,36 @@ def load_inventory(xml_ffp: Path) -> Inventory:
     return read_inventory(xml_ffp)
 
 
-@lru_cache(maxsize=None)
-def load_konno_matrix(ko_matrices_dir: Path, size: int) -> np.ndarray:
+def get_konno_matrix(n_freqs: int) -> np.ndarray:
     """
-    Load a Konno-Ohmachi smoothing matrix (memory mapped so worker processes share it)
+    Get the Konno-Ohmachi smoothing matrix (bandwidth 30) for an FFT size
+
+    Matches the gm_classifier KO_<size>.npy matrices (obspy, normalised) to float32
+    precision.
 
     Parameters
     ----------
-    ko_matrices_dir : Path
-        Directory with the KO_<size>.npy files
-    size : int
-        Matrix size (number of FFT frequencies - 1)
+    n_freqs : int
+        Number of FFT frequencies
 
     Returns
     -------
     np.ndarray
-        The smoothing matrix, shape (size + 1, size + 1)
+        The float32 smoothing matrix, shape (n_freqs, n_freqs). Row i is the window
+        centred on frequency i, so spectra are smoothed with np.dot(spectra, matrix)
 
     Raises
     ------
     GMCFeatureError
-        If there is no matrix of that size.
+        If the matrix fits neither the memory budget nor the scratch directory.
     """
-    ko_ffp = ko_matrices_dir / KONNO_MATRIX_FILENAME_TEMPLATE.format(size)
-    if not ko_ffp.is_file():
+    ko_matrix = KO_MATRICES.get(n_freqs, KO_BANDWIDTH)
+    if ko_matrix is None:
         raise GMCFeatureError(
-            f"No Konno matrix of size {size} available",
-            GMCSkipReason.MISSING_KO_MATRIX,
+            f"Konno-Ohmachi matrix for {n_freqs} frequencies is too large to build",
+            GMCSkipReason.KO_MATRIX_TOO_LARGE,
         )
-    return np.load(ko_ffp, mmap_mode="r")
-
-
-def generate_ko_matrices(output_dir: Path, sizes: tuple[int, ...] = KO_MATRIX_SIZES):
-    """
-    Generate the Konno-Ohmachi smoothing matrices (bandwidth 30) used for the GMC features
-
-    Same matrices as gm_classifier gen_konno_matrices.py. Large sizes take a long time
-    and a lot of memory (32768 is a 4 GB float32 matrix).
-
-    Parameters
-    ----------
-    output_dir : Path
-        Directory to save the KO_<size>.npy files to
-    sizes : tuple[int, ...], optional
-        Matrix sizes (number of FFT frequencies - 1), by default KO_MATRIX_SIZES
-    """
-    output_dir.mkdir(parents=True, exist_ok=True)
-    for size in sizes:
-        print(f"Computing Konno-Ohmachi matrix {size}")
-        # The matrix only depends on frequency ratios, so the dt is arbitrary
-        ft_len, dt = size * 2, 0.005
-        ft_freq = (np.arange(0, ft_len / 2 + 1) * (1.0 / (ft_len * dt))).astype(
-            np.float32
-        )
-        np.save(
-            output_dir / KONNO_MATRIX_FILENAME_TEMPLATE.format(size),
-            calculate_smoothing_matrix(ft_freq, bandwidth=30, normalize=True),
-        )
+    return ko_matrix
 
 
 def stream_to_acc(st: Stream, inventory: Inventory) -> Stream:
@@ -684,7 +660,6 @@ def compute_channel_features(
     dt: float,
     p_wave_ix: int,
     prob_series: tuple[np.ndarray, np.ndarray],
-    ko_matrices_dir: Path,
 ) -> dict[str, float]:
     """
     GMC features for one component
@@ -701,8 +676,6 @@ def compute_channel_features(
         P-wave index
     prob_series : tuple[np.ndarray, np.ndarray]
         PhaseNet P and S probability series
-    ko_matrices_dir : Path
-        Directory with the Konno-Ohmachi matrices
 
     Returns
     -------
@@ -712,7 +685,7 @@ def compute_channel_features(
     Raises
     ------
     GMCFeatureError
-        If the PGA is zero or no Konno matrix is available.
+        If the PGA is zero or the Konno-Ohmachi matrix is too large.
     """
     sample_rate = 1.0 / dt
     husid_5_ix, husid_75_ix, husid_95_ix = compute_husid(acc, t)
@@ -740,7 +713,7 @@ def compute_channel_features(
     ft_pe = np.abs(ft_pe) * np.sqrt(signal_acc.size / noise_acc.size)
 
     # Konno-Ohmachi smoothing in float32, as in gm_classifier
-    ko_matrix = load_konno_matrix(ko_matrices_dir, ft_freq.size - 1)
+    ko_matrix = get_konno_matrix(ft_freq.size)
     smooth_ft_signal = np.dot(np.abs(ft_signal).astype(np.float32), ko_matrix).astype(
         np.float64
     )
@@ -862,7 +835,6 @@ def get_phase_picks(
 def get_record_features(
     mseed_ffp: Path,
     xml_dir: Path,
-    ko_matrices_dir: Path,
     phase_table: pd.DataFrame,
     prob_series_ffp: Path,
 ) -> dict[str, dict[str, float]]:
@@ -875,8 +847,6 @@ def get_record_features(
         Path to the mseed file
     xml_dir : Path
         Directory with the NET.STA.xml station files
-    ko_matrices_dir : Path
-        Directory with the Konno-Ohmachi matrices
     phase_table : pd.DataFrame
         Phase arrival table indexed by record_id
     prob_series_ffp : Path
@@ -921,7 +891,7 @@ def get_record_features(
     features = {}
     for comp, acc in zip(["X", "Y", "Z"], [acc_1, acc_2, acc_v]):
         features[comp] = compute_channel_features(
-            acc, t, dt, p_wave_ix, (p_prob_series, s_prob_series), ko_matrices_dir
+            acc, t, dt, p_wave_ix, (p_prob_series, s_prob_series)
         )
         features[comp]["is_vertical"] = 1 if comp == "Z" else 0
     features["X"]["s_wave_ratio"] = s_wave_ratio

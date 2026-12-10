@@ -28,17 +28,9 @@ cd nzgmdb
 pip install -e .
 ```
 
-### 2. Generate the KO (Konno-Ohmachi) matrices
+PhaseNet P-wave picking and the GMC ground motion classification both run inside the NZGMDB environment (NumPy ports of the models), so no separate `gm_classifier` checkout or Conda environments are needed. The Konno-Ohmachi smoothing matrices are built as needed by [IM_calculation](https://github.com/ucgmsim/IM_calculation), so there are no KO matrix files to generate.
 
-PhaseNet P-wave picking and the GMC ground motion classification both run inside the NZGMDB environment (NumPy ports of the models), so no separate `gm_classifier` checkout or Conda environments are needed.
-
-The GMC step needs pre-computed Konno-Ohmachi smoothing matrices. Generate them once (the largest sizes take a while and need a lot of memory):
-
-```bash
-python -m nzgmdb.scripts.run_nzgmdb gen-ko-matrices /path/to/KO_matrices
-```
-
-### 3. Grab the NZCVM Basin data
+### 2. Grab the NZCVM Basin data
 
 The NZGMDB pipeline requires basin outlines from the `nzcvm_data` repository to assign basin names to stations.
 
@@ -59,11 +51,7 @@ Before running the full pipeline, ensure the following:
 
 - Your Python environment has the `nzgmdb` package installed
 
-- You have generated the **KO (Konno-Ohmachi) matrices** (see above). These are only needed by the GMC step.
-
-- You know the paths to:
-  - The `nzcvm_data` directory
-  - The directory containing the generated KO matrices
+- You know the path to the `nzcvm_data` directory
 
 ## 🚀 Running the Pipeline
 
@@ -77,8 +65,7 @@ python -m nzgmdb.scripts.run_nzgmdb run-full-nzgmdb \
   /output_dir \
   2000-01-01 \
   2024-12-31 \
-  /path/to/nzcvm_data \
-  /path/to/KO_matrices
+  /path/to/nzcvm_data
 ```
 
 ### 🔍 Argument Breakdown
@@ -89,7 +76,6 @@ python -m nzgmdb.scripts.run_nzgmdb run-full-nzgmdb \
 | `2000-01-01`                    | Start date for event selection                                              |
 | `2024-12-31`                    | End date for event selection                                                |
 | `/path/to/nzcvm_data`           | Path to the cloned `nzcvm_data` repository                                  |
-| `/path/to/KO_matrices`          | Directory containing the pre-generated KO matrices (used by GMC)            |
 
 ### 📝 Additional Arguments
 

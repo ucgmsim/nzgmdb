@@ -68,20 +68,12 @@ def test_empty_batch_predictions():
     assert run_gmc.predict_features(empty).empty
 
 
-def test_channel_features_match_gm_classifier(tmp_path: Path):
+def test_channel_features_match_gm_classifier():
     """Channel features of a synthetic record match gm_classifier."""
     with np.load(FEATURES_REFERENCE_FFP) as npz:
         ref = dict(npz)
     dt = float(ref["dt"])
     n_samples = ref["acc"].size
-
-    # KO matrix for the 2048 point FFT, made as gm_classifier gen_konno_matrices does
-    ft_len = 2048
-    freq = (np.arange(0, ft_len / 2 + 1) * (1.0 / (ft_len * dt))).astype(np.float32)
-    np.save(
-        tmp_path / "KO_1024.npy",
-        calculate_smoothing_matrix(freq, bandwidth=30, normalize=True),
-    )
 
     result = features.compute_channel_features(
         ref["acc"],
@@ -89,21 +81,34 @@ def test_channel_features_match_gm_classifier(tmp_path: Path):
         dt,
         int(ref["p_ix"]),
         (ref["p_prob"], ref["s_prob"]),
-        tmp_path,
     )
     names = [str(name) for name in ref["names"]]
     assert sorted(result) == names
-    # SNR features go through FFT and smoothing sums, whose last digits vary by BLAS/CPU
+    # SNR features go through FFT and smoothing sums, and the KO matrix is built by
+    # IM_calculation rather than obspy, so the last float32 digits differ
     np.testing.assert_allclose(
         [result[name] for name in names], ref["values"], rtol=1e-6, atol=1e-12
     )
 
 
-def test_missing_ko_matrix(tmp_path: Path):
-    """A missing KO matrix is reported as a skip reason."""
+@pytest.mark.parametrize("ft_len", [1024, 4096])
+def test_konno_matrix_matches_gm_classifier(ft_len: int):
+    """The IM_calculation KO matrix matches the gm_classifier (obspy) one."""
+    # As gm_classifier gen_konno_matrices.py, the dt does not change the matrix
+    dt = 0.005
+    freq = (np.arange(0, ft_len / 2 + 1) * (1.0 / (ft_len * dt))).astype(np.float32)
+    expected = calculate_smoothing_matrix(freq, bandwidth=30, normalize=True)
+    np.testing.assert_allclose(
+        features.get_konno_matrix(freq.size), expected, rtol=0, atol=1e-6
+    )
+
+
+def test_ko_matrix_too_large(monkeypatch: pytest.MonkeyPatch):
+    """A KO matrix the store cannot hold is reported as a skip reason."""
+    monkeypatch.setattr(features.KO_MATRICES, "get", lambda *args: None)
     with pytest.raises(features.GMCFeatureError) as ex:
-        features.load_konno_matrix(tmp_path, 1024)
-    assert ex.value.reason == features.GMCSkipReason.MISSING_KO_MATRIX
+        features.get_konno_matrix(1025)
+    assert ex.value.reason == features.GMCSkipReason.KO_MATRIX_TOO_LARGE
 
 
 def test_get_gmc_errors(tmp_path: Path):

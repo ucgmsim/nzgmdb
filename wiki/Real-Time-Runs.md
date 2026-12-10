@@ -10,7 +10,7 @@
 
 ```bash
 python -m nzgmdb.scripts.real_time_eq_runs poll-earthquake-data \
-    <main_dir> <ko_matrix_path> <nzcvm_data_ffp> [--add-seismic-now] [--machine <machine>] [--no-profile]
+    <main_dir> <nzcvm_data_ffp> [--add-seismic-now] [--machine <machine>] [--no-profile]
 ```
 
 Every minute, this checks the GeoNet catalogue for events at or above `real_time_min_mag` (M3.5) in the NZ bounding box over the last 10 minutes. It runs `run-event` for each new event in `<main_dir>/<event_id>/`. Events whose folder already exists are skipped. Events with no stations are remembered, so they are not run again.
@@ -21,7 +21,7 @@ The poller keeps going through errors. If GeoNet can't be reached, the same time
 
 ```bash
 python -m nzgmdb.scripts.real_time_eq_runs run-event \
-    <event_id> <event_dir> <ko_matrix_path> <nzcvm_data_ffp> [--add-seismic-now] [--machine <machine>] [--no-profile]
+    <event_id> <event_dir> <nzcvm_data_ffp> [--add-seismic-now] [--machine <machine>] [--no-profile]
 ```
 
 `<event_dir>` must already exist. Without `--add-seismic-now`, nothing is sent to SeismicNow or Slack and no CMT is launched, which is useful for testing:
@@ -29,12 +29,11 @@ python -m nzgmdb.scripts.real_time_eq_runs run-event \
 ```bash
 mkdir -p /data/real_time_test/2026p886116
 python -m nzgmdb.scripts.real_time_eq_runs run-event 2026p886116 /data/real_time_test/2026p886116 \
-    /path/to/KO_matrices /path/to/nzcvm_data --machine local
+    /path/to/nzcvm_data --machine local
 ```
 
 **Arguments**
 - **`<main_dir>`** / **`<event_dir>`** - Folder for all events (poll) or for this event (run-event)
-- **`<ko_matrix_path>`** - The Konno-Ohmachi matrices folder, as for [GMC](GMC.md). PhaseNet and GMC both run inside the NZGMDB environment
 - **`<nzcvm_data_ffp>`** - The `nzcvm_data` folder, as for [Fetching Site Table](Fetching-site-table.md)
 
 **Options**
