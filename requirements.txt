@@ -1,6 +1,6 @@
 typer==0.29.3
 pandas==2.3.3
-numpy==2.5.5
+numpy==2.4.6
 obspy==1.5.2
 mseedlib==0.0.10
 # Held below 1.17 because hik/puy_focmec.npy hold RBFInterpolators pickled with an older scipy (unloadable from 1.17)

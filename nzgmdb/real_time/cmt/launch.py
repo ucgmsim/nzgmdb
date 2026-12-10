@@ -1,5 +1,6 @@
 """
-Launch the multi-run 1-D CMT pipeline as a detached background subprocess, and
+Launch the relocation + BayesISOLA 0.4 CMT pipeline as a detached background
+subprocess, and
 notify Slack when it finishes.
 """
 
@@ -246,15 +247,15 @@ def launch_cmt_background(
     python_executable: str = sys.executable,
     threads: int | None = None,
     slack_thread: slack.EventThread | None = None,
-    profile: bool = True,
     update_seismic_now: bool = False,
 ) -> subprocess.Popen:
     """
-    Launch the multi-run 1-D CMT pipeline for one event as a detached background process.
+    Launch the CMT pipeline for one event as a detached background process.
 
-    The pipeline runs from ``nzgmdb.scripts.run_auto_cmt`` (``real_time.cmt.pipeline``) (all-stations,
-    azimuth-control and outlier-dropped deviatoric runs, then selection of
-    the best solution), so this function only launches and reports on it.
+    The pipeline runs from ``nzgmdb.scripts.run_auto_cmt``
+    (``real_time.cmt.pipeline``: NonLinLoc relocation, BayesISOLA 0.4
+    jackknife baseline and automatic pruning), so this function only
+    launches and reports on it.
     The subprocess is started in its own session (``start_new_session=True``),
     so it keeps running even if the caller's process is later interrupted.
     A daemon thread waits on it in the background and, once it exits, posts
@@ -284,18 +285,14 @@ def launch_cmt_background(
         Interpreter to run the CMT pipeline with. Defaults to the interpreter
         running the caller.
     threads : int, optional
-        Override the default Axitra/inversion process count for each run.
+        Override the default Axitra/inversion process count.
     slack_thread : slack.EventThread, optional
         Slack thread of the event. If omitted, no Slack notification is sent.
-        Otherwise a reply is posted on launch, the pipeline replies when each
-        run starts and has its solution and once all solutions exist (the
-        runs are sequential), and a final reply reports the selected run,
-        each run's variance reduction, the dropped stations and the selected
-        solution's magnitude and location, plus a timing summary (or the
-        failed step, run errors and traceback on failure).
-    profile : bool, optional
-        Write a cProfile dump for each run to <run>/results/profile.prof,
-        by default True.
+        Otherwise a reply is posted on launch, the pipeline replies after the
+        relocation, and a final reply reports the selected solution, the
+        pruning outcome, any removed or added stations and the solution's
+        magnitude and location, plus a timing summary (or the failed step,
+        run errors and traceback on failure).
     update_seismic_now : bool, optional
         Ask SeismicNow to apply the CMT solution once the pipeline finishes,
         by default False.
@@ -326,8 +323,6 @@ def launch_cmt_background(
         cmd.append("--real-time")
     if threads is not None:
         cmd += ["--threads", str(threads)]
-    if profile:
-        cmd.append("--profile")
     if update_seismic_now:
         cmd.append("--update-seismic-now")
     if slack_thread is not None and slack_thread.ts is not None:

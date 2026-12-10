@@ -90,7 +90,6 @@ class CMTFileNames(StrEnum):
     """
 
     EVENT_CSV = "event.csv"
-    STATION_VR = "station_vr.csv"
     CMT_SELECTION = "cmt_selection.csv"
     CMT_SOLUTION = "cmt_solution.csv"
     TIMINGS = "timings.csv"

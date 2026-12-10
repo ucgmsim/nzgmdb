@@ -439,7 +439,7 @@ def _run_event(
             return False
         timer.lap("seismic_now_update")
 
-        # Event is finalised on SeismicNow, launch the multi-run 1-D CMT pipeline
+        # Event is finalised on SeismicNow, launch the relocation + CMT pipeline
         # as a detached background process
         launch_cmt_background(
             event_id,

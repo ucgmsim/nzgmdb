@@ -14,6 +14,8 @@ CLEANUP_KEEP = {
     "results",
     "figures",
     "html",
+    # Station selection, waveform QC and mouse detection tables (small CSVs)
+    "metadata",
     CMTFileNames.CMT_SOLUTION,
     "report.html",
     "index.html",
