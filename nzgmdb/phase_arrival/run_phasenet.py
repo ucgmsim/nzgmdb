@@ -9,6 +9,7 @@ import h5py
 import numpy as np
 import pandas as pd
 from obspy import UTCDateTime
+from obspy.core.inventory import Inventory
 from scipy import signal
 
 from nzgmdb.data_processing import waveform_manipulation
@@ -206,12 +207,13 @@ def run_phase_net(
 
 def process_mseed(
     mseed_file: Path,
-    h5_ffp: Path,
+    h5_ffp: Path | None,
     bypass_row: pd.Series | None = None,
     xml_dir: Path | None = None,
     ptime_est: UTCDateTime | None = None,
     pick_method: str = "ptime_est",
-):
+    inventory: Inventory | None = None,
+) -> tuple[pd.DataFrame | None, pd.DataFrame | None]:
     """
     Process an mseed file and return the phase arrival data.
 
@@ -219,8 +221,8 @@ def process_mseed(
     ----------
     mseed_file : Path
         Path to the mseed file.
-    h5_ffp : Path
-        Path to the HDF5 file to save the probability series.
+    h5_ffp : Path | None
+        Path to the HDF5 file to save the probability series, None to not save them.
     bypass_row : pd.Series, optional
         A row from the bypass file with known p and s wave datetimes, by default None
     xml_dir : Path, optional
@@ -229,6 +231,8 @@ def process_mseed(
         Theoretical P arrival (from the station extraction table) used to guide the pick, by default None
     pick_method : str, optional
         "ptime_est" (default) or "argmax", see pick_phases
+    inventory : Inventory, optional
+        Station inventory for sensitivity removal, by default None (loaded from xml_dir or FDSN)
 
     Returns
     -------
@@ -241,13 +245,10 @@ def process_mseed(
         mseed = reading.read_mseed_to_stream(mseed_file)
         if len(mseed) != 3:
             raise custom_errors.All3ComponentsNotPresentError
-        inventory = (
-            None
-            if xml_dir is None
-            else inventory_xml.load_station_inventory(
+        if inventory is None and xml_dir is not None:
+            inventory = inventory_xml.load_station_inventory(
                 xml_dir, mseed[0].stats.network, mseed[0].stats.station
             )
-        )
         # Same pre-processing as the SNR step (response removal and rotation to ZNE)
         mseed = waveform_manipulation.initial_preprocessing(
             mseed, apply_taper=False, apply_zero_padding=False, inventory=inventory
@@ -295,20 +296,16 @@ def process_mseed(
         return None, skipped_record
 
     # Save the prob_series
-    with h5py.File(h5_ffp, "a") as f:
-        group = f.create_group(mseed_file.stem)
-        group.create_dataset(
-            "p_prob_series",
-            data=p_prob_series.astype(np.float32),
-            dtype="float32",
-            compression="lzf",
-        )
-        group.create_dataset(
-            "s_prob_series",
-            data=s_prob_series.astype(np.float32),
-            dtype="float32",
-            compression="lzf",
-        )
+    if h5_ffp is not None:
+        with h5py.File(h5_ffp, "a") as f:
+            group = f.create_group(mseed_file.stem)
+            for name, series in (
+                ("p_prob_series", p_prob_series),
+                ("s_prob_series", s_prob_series),
+            ):
+                group.create_dataset(
+                    name, data=series.astype(np.float32), compression="lzf"
+                )
 
     # Get the extra datetime columns of p and s wave
     tr1 = mseed[0]

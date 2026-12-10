@@ -7,6 +7,7 @@
 * GMC now runs in-process: feature extraction is ported from gm_classifier and the classifier is a NumPy port of the Keras model (no gm_classifier checkout or gmc_features / gmc_predict conda environments). Scores and Fmin match the TensorFlow model to ~1e-6; `score_std`, `fmin_std` and `multi_std` are 0 as the model is deterministic
 * `run-full-nzgmdb`, `run_gmc` and the real-time scripts no longer take `gm_classifier_dir`, `conda_sh`, `gmc_activate` or `gmc_predict_activate`; new `gen-ko-matrices` command makes the KO matrices
 * GMC `event_id` and `station` columns are taken from the record id (old numeric event ids got the year folder as `event_id`)
+* New `estimate-p-wave` command and `estimate.estimate_p_wave` function pick P and S for a few mseed files. The theoretical P comes from a given origin, the station extraction table, or the event id looked up in the FDSN `event_providers` set in config.yaml
 * **Breaking CLI change:** `make-phase-arrival-table` now only takes `<main_dir> [--n-procs]` (no PhaseNet script or conda arguments)
 
 ## Version 4.4 - Dec 26 **2000-01-01 to 2025-12-31**
