@@ -121,3 +121,18 @@ def test_get_gmc_errors(tmp_path: Path):
         "record_id": ["rec_0", "rec_1"],
         "reason": ["early_p_pick", "missing_response"],
     }
+
+
+def test_zero_pga_is_reported(tmp_path: Path):
+    """An all-zero component is skipped as pga_zero, not as an unknown error."""
+    dt, n = 0.01, 4000
+    with pytest.raises(features.GMCFeatureError) as err:
+        features.compute_channel_features(
+            np.zeros(n),
+            np.arange(n) * dt,
+            dt,
+            1000,
+            (np.zeros(n), np.zeros(n)),
+            tmp_path,
+        )
+    assert err.value.reason == features.GMCSkipReason.PGA_ZERO

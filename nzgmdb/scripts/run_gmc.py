@@ -21,7 +21,7 @@ app = typer.Typer(pretty_exceptions_enable=False)
 
 # Per batch files
 FEATURES_FILENAME = "features_comp_{}.csv"
-BATCH_SKIPPED_FILENAME = "gmc_skipped_records.csv"
+BATCH_SKIPPED_FILENAME = file_structure.SkippedRecordFilenames.GMC_SKIPPED_RECORDS
 COMPONENTS = ("X", "Y", "Z")
 
 # Loaded on first use, once per process
@@ -216,7 +216,9 @@ def process_batch(
                 f"Skipping extract features for Batch {batch_num} as features already exist"
             )
             feature_dfs = {
-                comp: pd.read_csv(ffp, index_col="record_id", dtype={"event_id": str})
+                comp: pd.read_csv(
+                    ffp, index_col="record_id", dtype={"event_id": str, "station": str}
+                )
                 for comp, ffp in feature_ffps.items()
             }
         else:

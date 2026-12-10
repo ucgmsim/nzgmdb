@@ -26,7 +26,8 @@ from nzgmdb.phase_arrival import run_phasenet
 
 G = 9.80665
 KONNO_MATRIX_FILENAME_TEMPLATE = "KO_{}.npy"
-# Matrix sizes made by generate_ko_matrices, records up to ~327 s at 200 Hz
+# Default sizes made by generate_ko_matrices, covering ~327 s after the P pick at 200 Hz
+# (add 65536 with --sizes for longer records)
 KO_MATRIX_SIZES = (512, 1024, 2048, 4096, 8192, 16384, 32768)
 
 
@@ -67,7 +68,7 @@ class GMCFeatureError(Exception):
         self.reason = reason
 
 
-@lru_cache(maxsize=None)
+@lru_cache(maxsize=128)
 def load_inventory(xml_ffp: Path) -> Inventory:
     """
     Read a station xml file, once per process
@@ -715,13 +716,12 @@ def compute_channel_features(
         If the PGA is zero or no Konno matrix is available.
     """
     sample_rate = 1.0 / dt
-    husid_5_ix, husid_75_ix, husid_95_ix = compute_husid(acc, t)
-
     pga = np.max(np.abs(acc))
     if np.isclose(pga, 0):
         raise GMCFeatureError(
             "PGA is zero for one (or more) of the components", GMCSkipReason.PGA_ZERO
         )
+    husid_5_ix, husid_75_ix, husid_95_ix = compute_husid(acc, t)
 
     # Noise, tail and head amplitude ratios
     pn_pga_ratio = np.max(np.abs(acc[:p_wave_ix])) / pga
