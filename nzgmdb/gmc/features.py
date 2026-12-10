@@ -70,7 +70,7 @@ class GMCFeatureError(Exception):
         self.reason = reason
 
 
-@lru_cache(maxsize=None)
+@lru_cache(maxsize=128)
 def load_inventory(xml_ffp: Path) -> Inventory:
     """
     Read a station xml file, once per process
@@ -688,13 +688,12 @@ def compute_channel_features(
         If the PGA is zero or the Konno-Ohmachi matrix is too large.
     """
     sample_rate = 1.0 / dt
-    husid_5_ix, husid_75_ix, husid_95_ix = compute_husid(acc, t)
-
     pga = np.max(np.abs(acc))
     if np.isclose(pga, 0):
         raise GMCFeatureError(
             "PGA is zero for one (or more) of the components", GMCSkipReason.PGA_ZERO
         )
+    husid_5_ix, husid_75_ix, husid_95_ix = compute_husid(acc, t)
 
     # Noise, tail and head amplitude ratios
     pn_pga_ratio = np.max(np.abs(acc[:p_wave_ix])) / pga
