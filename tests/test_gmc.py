@@ -5,10 +5,20 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 import pytest
+from obspy import Stream, Trace, UTCDateTime
+from obspy.core.inventory import Channel, Inventory, Network, Station
+from obspy.core.inventory.response import (
+    InstrumentSensitivity,
+    Response,
+    ResponseStage,
+)
 from obspy.signal.konnoohmachismoothing import calculate_smoothing_matrix
+from scipy import signal
 
+from nzgmdb.data_processing import waveform_manipulation
 from nzgmdb.gmc import estimate as gmc_estimate
 from nzgmdb.gmc import features, gmc_numpy
+from nzgmdb.management import config as cfg
 from nzgmdb.phase_arrival import estimate as phase_estimate
 from nzgmdb.scripts import run_gmc
 
@@ -16,6 +26,8 @@ from nzgmdb.scripts import run_gmc
 TF_REFERENCE_FFP = Path(__file__).parent / "gmc_tf_reference.npz"
 # A synthetic record and its features from gm_classifier compute_channel_features
 FEATURES_REFERENCE_FFP = Path(__file__).parent / "gmc_features_reference.npz"
+# Counts per m/s^2 of the synthetic sensitivity-only records
+SENSITIVITY = 1000.0
 
 
 @pytest.fixture(scope="module")
@@ -188,3 +200,112 @@ def test_estimate_gmc(monkeypatch: pytest.MonkeyPatch, model: gmc_numpy.GMCModel
     assert list(results_df["p_wave_ix"]) == [3190] * 3 + [3278] * 3
     assert len(features_df) == 6 and set(features_df["component"]) == set("XYZ")
     assert list(skipped_df["step"]) == ["phase_arrival", "gmc"]
+
+
+def sensitivity_only_record(
+    tmp_path: Path, components: tuple[tuple[str, float, float], ...]
+) -> tuple[Path, Stream]:
+    """
+    Write a synthetic HN record whose station xml has a sensitivity but no poles/zeros
+
+    Parameters
+    ----------
+    tmp_path : Path
+        Directory for the mseed and NET.STA.xml files
+    components : tuple[tuple[str, float, float], ...]
+        Channel letter, azimuth and dip of each component
+
+    Returns
+    -------
+    Path
+        The mseed file
+    Stream
+        The raw stream in counts
+    """
+    start = UTCDateTime(2025, 1, 1)
+    channels = []
+    for comp, azimuth, dip in components:
+        response = Response(
+            instrument_sensitivity=InstrumentSensitivity(
+                SENSITIVITY, 1.0, "M/S**2", "COUNTS"
+            ),
+            response_stages=[ResponseStage(1, SENSITIVITY, 1.0, "M/S**2", "COUNTS")],
+        )
+        channels.append(
+            Channel(
+                f"HN{comp}",
+                "20",
+                -43.5,
+                172.6,
+                0.0,
+                0.0,
+                azimuth=azimuth,
+                dip=dip,
+                sample_rate=100.0,
+                response=response,
+                start_date=start - 86400,
+            )
+        )
+    station = Station(
+        "TEST", -43.5, 172.6, 0.0, channels=channels, start_date=start - 86400
+    )
+    Inventory(networks=[Network("NZ", stations=[station])]).write(
+        str(tmp_path / "NZ.TEST.xml"), format="STATIONXML"
+    )
+
+    rng = np.random.default_rng(0)
+    st = Stream(
+        [
+            Trace(
+                (rng.normal(size=4000) * 1000).astype(np.float32),
+                header={
+                    "network": "NZ",
+                    "station": "TEST",
+                    "location": "20",
+                    "channel": f"HN{comp}",
+                    "starttime": start,
+                    "delta": 0.01,
+                },
+            )
+            for comp, *_ in components
+        ]
+    )
+    mseed_ffp = tmp_path / "2025p000001_TEST_HN_20.mseed"
+    st.write(str(mseed_ffp), format="MSEED")
+    return mseed_ffp, st
+
+
+def test_sensitivity_only_response(tmp_path: Path):
+    """A response without poles/zeros falls back to remove_sensitivity."""
+    _, st = sensitivity_only_record(tmp_path, (("Z", 0.0, -90.0),))
+    inventory = features.load_inventory(tmp_path / "NZ.TEST.xml")
+    processed = waveform_manipulation.initial_preprocessing(
+        st.copy(), apply_taper=False, apply_zero_padding=False, inventory=inventory
+    )
+    raw = st[0].data.astype(np.float64)
+    expected = signal.detrend(raw, type="linear") / (
+        SENSITIVITY * cfg.Config().get_value("g")
+    )
+    np.testing.assert_allclose(processed[0].data, expected, rtol=1e-4, atol=1e-9)
+
+
+def test_load_record_rotates_to_east_north(tmp_path: Path):
+    """load_record gives E, N and Z acceleration in g from 1/2 channels."""
+    mseed_ffp, st = sensitivity_only_record(
+        tmp_path, (("Z", 0.0, -90.0), ("1", 90.0, 0.0), ("2", 0.0, 0.0))
+    )
+    acc_e, acc_n, acc_z, dt = features.load_record(mseed_ffp, tmp_path)
+    scale = SENSITIVITY * cfg.Config().get_value("g")
+    for acc, comp in ((acc_e, "1"), (acc_n, "2"), (acc_z, "Z")):
+        raw = st.select(component=comp)[0].data.astype(np.float64)
+        expected = signal.detrend(raw / scale, type="linear")
+        np.testing.assert_allclose(acc, expected, rtol=1e-4, atol=1e-9)
+    assert dt == 0.01
+
+
+def test_load_record_missing_xml(tmp_path: Path):
+    """A record without a station xml is skipped as missing_response."""
+    mseed_ffp, _ = sensitivity_only_record(tmp_path, (("Z", 0.0, -90.0),))
+    with pytest.raises(features.GMCFeatureError) as err:
+        features.load_record(mseed_ffp, tmp_path / "no_xml")
+    assert err.value.reason == features.GMCSkipReason.MISSING_RESPONSE

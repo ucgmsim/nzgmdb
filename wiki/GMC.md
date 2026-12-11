@@ -3,7 +3,7 @@
 This step in the NZGMDB pipeline uses machine learning to classify seismic records and generate quality scores and minimum usable frequency (Fmin) values. It uses the model from [`gm_classifier`](https://github.com/ucgmsim/gm_classifier) (Dupuis et al. 2023): features are extracted from the waveform data and passed to a trained neural network.
 
 Both parts run inside the NZGMDB environment, so no `gm_classifier` checkout or conda environments are needed:
-- **Feature extraction** (`nzgmdb/gmc/features.py`) is ported from gm_classifier and gives the same features for the same record and phase picks
+- **Feature extraction** (`nzgmdb/gmc/features.py`) is ported from gm_classifier and gives the same features for the same acceleration and phase picks. The record is pre-processed the same way as for PhaseNet and SNR (`waveform_manipulation.initial_preprocessing`)
 - **Classification** (`nzgmdb/gmc/gmc_numpy.py`) is a NumPy port of the Keras model, with the weights and feature scaling in `nzgmdb/gmc/gmc_model.npz` (230 KB). It matches the TensorFlow model to ~1e-6
 
 ---
@@ -96,8 +96,8 @@ The GMC processing is optimised for parallel execution:
 ### 🔹 Feature Extraction Phase
 
 For each record in a batch:
-- **Response Removal** - The response (or sensitivity, if the response is not consistent) is removed using the station xml, giving acceleration in g. Broadband records are pre-filtered and differentiated from velocity
-- **Pre-processing** - Each component is demeaned and detrended
+- **Pre-processing** - The same as PhaseNet and SNR (`waveform_manipulation.initial_preprocessing`, no taper or zero padding): demean and detrend, then remove the response using the station xml (or only the sensitivity, if the response has no poles and zeros or its sensitivity is not consistent), rotate to ZNE and divide by g (`g` in config.yaml). Broadband records are pre-filtered, removed to velocity and differentiated. X is the east component and Y the north
+- **Feature pre-processing** - Each component is demeaned and detrended again, as in gm_classifier
 - **P-wave Arrival** - P and S picks come from the phase arrival table and the PhaseNet probability series from `prob_series.h5`. Records missing from either are re-run through PhaseNet
 - **Konno-Ohmachi Smoothing** - Signal and pre-event noise spectra are smoothed with the Konno-Ohmachi matrices to get the SNR
 - **Multi-component Analysis** - Extracts features for X, Y and Z components:
@@ -106,7 +106,7 @@ For each record in a batch:
   - Malfunction detectors (spikes, jerks, low resolution, gain jumps, flat lines)
   - Multiple earthquake detectors from the PhaseNet P and S probability series
 
-Records are skipped (see `gmc_skipped_records.csv`) when the P-wave is less than 2.5 s from the start of the record, the signal after the P-wave is 10.24 s or shorter, a component has zero PGA, components are missing or of different lengths, or the response cannot be removed.
+Records are skipped (see `gmc_skipped_records.csv`) when the P-wave is less than 2.5 s from the start of the record, the signal after the P-wave is 10.24 s or shorter, a component has zero PGA, components are missing or of different lengths, or the pre-processing fails (the same records the phase arrival and SNR steps skip).
 
 **Output Files per Batch:**
 - `features_comp_X.csv`, `features_comp_Y.csv`, `features_comp_Z.csv` - Features for each component
@@ -164,7 +164,7 @@ Located in the flatfiles directory with the following columns:
 - `gmc_skipped_records.csv` - Records in this batch with no features and the reason
 
 **Summary of Skipped Records (`flatfiles/gmc_skipped_records.csv`):**
-- `record_id` and `reason` for every record with no features. Reasons: `early_p_pick`, `short_signal_duration`, `pga_zero`, `ko_matrix_too_large`, `missing_response`, `remove_sensitivity`, `differentiate`, `missing_components`, `components_lengths`, `dt`, `record_duration`, `empty`, `unknown` (the traceback is printed in the run output)
+- `record_id` and `reason` for every record with no features. Reasons: `early_p_pick`, `short_signal_duration`, `pga_zero`, `ko_matrix_too_large`, `invalid_mseed`, `missing_response`, `detrend`, `remove_sensitivity`, `differentiate`, `rotation`, `missing_components`, `components_lengths`, `dt`, `record_duration`, `empty`, `unknown` (the traceback is printed in the run output)
 
 ---
 

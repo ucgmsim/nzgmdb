@@ -3,8 +3,9 @@ GMC feature extraction for a three component mseed record.
 
 Port of the gm_classifier feature extraction (scalar, SNR, malfunction and multiple
 earthquake features) so it runs in the NZGMDB environment. Feature values match the
-gm_classifier version for the same record and phase picks. The Konno-Ohmachi
-matrices are built by IM_calculation instead of read from KO_<size>.npy files.
+gm_classifier version for the same acceleration and phase picks. The record is
+pre-processed as for PhaseNet and SNR (waveform_manipulation.initial_preprocessing),
+and the Konno-Ohmachi matrices are built by IM_calculation.
 """
 
 import math
@@ -15,7 +16,7 @@ from pathlib import Path
 import h5py
 import numpy as np
 import pandas as pd
-from obspy import Inventory, Stream, UTCDateTime, read, read_inventory
+from obspy import Inventory, read_inventory
 from scipy import signal
 from scipy.integrate import cumulative_trapezoid
 from scipy.interpolate import interp1d
@@ -23,9 +24,10 @@ from scipy.interpolate import interp1d
 from IM import konno_ohmachi
 from nzgmdb.data_processing import waveform_manipulation
 from nzgmdb.gmc import gmc_numpy
+from nzgmdb.management import custom_errors, file_structure
+from nzgmdb.mseed_management import reading
 from nzgmdb.phase_arrival import run_phasenet
 
-G = 9.80665
 # Konno-Ohmachi bandwidth the GMC model was trained with
 KO_BANDWIDTH = 30.0
 # Smoothing matrices, built on first use per size (once per process). Large ones are
@@ -36,13 +38,16 @@ KO_MATRICES = konno_ohmachi.MatrixStore()
 class GMCSkipReason(StrEnum):
     """Reasons a record has no GMC features, as written to gmc_skipped_records.csv."""
 
+    INVALID_MSEED = "invalid_mseed"
     COMPONENTS_LENGTHS = "components_lengths"
     RECORD_DURATION = "record_duration"
     DT = "dt"
     MISSING_COMPONENTS = "missing_components"
     MISSING_RESPONSE = "missing_response"
+    DETREND = "detrend"
     REMOVE_SENSITIVITY = "remove_sensitivity"
     DIFFERENTIATE = "differentiate"
+    ROTATION = "rotation"
     EMPTY = "empty"
     PGA_ZERO = "pga_zero"
     EARLY_P_PICK = "early_p_pick"
@@ -68,6 +73,16 @@ class GMCFeatureError(Exception):
     ):
         super().__init__(message)
         self.reason = reason
+
+
+# waveform_manipulation.initial_preprocessing errors and the skip reasons they give
+PREPROCESSING_SKIP_REASONS = {
+    custom_errors.DetrendError: GMCSkipReason.DETREND,
+    custom_errors.InventoryNotFoundError: GMCSkipReason.MISSING_RESPONSE,
+    custom_errors.SensitivityRemovalError: GMCSkipReason.REMOVE_SENSITIVITY,
+    custom_errors.DiffrentiateError: GMCSkipReason.DIFFERENTIATE,
+    custom_errors.RotationError: GMCSkipReason.ROTATION,
+}
 
 
 @lru_cache(maxsize=128)
@@ -120,77 +135,14 @@ def get_konno_matrix(n_freqs: int) -> np.ndarray:
     return ko_matrix
 
 
-def stream_to_acc(st: Stream, inventory: Inventory) -> Stream:
-    """
-    Remove the instrument response or sensitivity and convert to acceleration (m/s^2)
-
-    Parameters
-    ----------
-    st : Stream
-        The raw record
-    inventory : Inventory
-        Station inventory with the response information
-
-    Returns
-    -------
-    Stream
-        Acceleration in m/s^2
-
-    Raises
-    ------
-    GMCFeatureError
-        If there is no response, or removing it or differentiating fails.
-    """
-    channel = st[0].stats.channel
-    try:
-        resp = inventory.get_response(st[0].id, UTCDateTime(st[0].stats.starttime))
-        ok, _ = waveform_manipulation.check_sensitivity(resp)
-        paz = resp.get_paz()
-        has_paz = not (len(paz.poles) == 0 and len(paz.zeros) == 0)
-
-        # Full response removal only with poles and zeros and a consistent sensitivity
-        if has_paz and ok:
-            if channel[:2] in ["HN", "BN"]:
-                st = st.remove_response(inventory=inventory, output="ACC")
-            else:
-                # Broadband record, so pre-filter and remove to velocity
-                f_nyq = 0.5 / st[0].stats.delta
-                pre_filt = (0.01, 0.05, 0.9 * f_nyq, f_nyq)
-                st = st.remove_response(
-                    inventory=inventory,
-                    output="VEL",
-                    pre_filt=pre_filt,
-                    zero_mean=True,
-                    taper=True,
-                )
-        else:
-            st = st.remove_sensitivity(inventory=inventory)
-    except Exception as ex:  # noqa: BLE001
-        if ex.args and ex.args[0] == "No matching response information found.":
-            raise GMCFeatureError(
-                "No matching response information found",
-                GMCSkipReason.MISSING_RESPONSE,
-            ) from ex
-        raise GMCFeatureError(
-            f"Failed to remove the response: {ex}", GMCSkipReason.REMOVE_SENSITIVITY
-        ) from ex
-
-    if channel[:2] not in ["HN", "BN"]:
-        try:
-            # Velocity to acceleration
-            st.differentiate()
-        except ValueError as ex:
-            raise GMCFeatureError(
-                "Issue while differentiating", GMCSkipReason.DIFFERENTIATE
-            ) from ex
-    return st
-
-
 def load_record(
     mseed_ffp: Path, xml_dir: Path
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray, float]:
     """
     Load an mseed record as demeaned and detrended acceleration in g
+
+    Pre-processed as for PhaseNet and SNR (waveform_manipulation.initial_preprocessing:
+    detrend, response or sensitivity removal, rotation to ZNE and division by g).
 
     Parameters
     ----------
@@ -202,9 +154,9 @@ def load_record(
     Returns
     -------
     np.ndarray
-        First horizontal component (X)
+        East component (X)
     np.ndarray
-        Second horizontal component (Y)
+        North component (Y)
     np.ndarray
         Vertical component (Z)
     float
@@ -215,45 +167,52 @@ def load_record(
     GMCFeatureError
         If the record cannot be used.
     """
-    st = read(mseed_ffp)
+    try:
+        st = reading.read_mseed_to_stream(mseed_ffp)
+    except custom_errors.InvalidMseedFileError as ex:
+        raise GMCFeatureError(str(ex), GMCSkipReason.INVALID_MSEED) from ex
     if len(st) == 0:
         raise GMCFeatureError("No data in the mseed file", GMCSkipReason.EMPTY)
 
-    xml_ffp = xml_dir / f"{st[0].stats.network}.{st[0].stats.station}.xml"
+    xml_ffp = file_structure.get_stationxml_ffp(
+        xml_dir, st[0].stats.network, st[0].stats.station
+    )
     if not xml_ffp.is_file():
         raise GMCFeatureError(
             f"No station xml found at {xml_ffp}", GMCSkipReason.MISSING_RESPONSE
         )
-    st_acc = stream_to_acc(st, load_inventory(xml_ffp))
+    try:
+        st = waveform_manipulation.initial_preprocessing(
+            st,
+            apply_taper=False,
+            apply_zero_padding=False,
+            inventory=load_inventory(xml_ffp),
+        )
+    except tuple(PREPROCESSING_SKIP_REASONS) as ex:
+        raise GMCFeatureError(str(ex), PREPROCESSING_SKIP_REASONS[type(ex)]) from ex
 
-    # Acceleration in g, vertical singled out (horizontals kept in stream order)
-    dt = st_acc[0].stats.delta
-    acc_data, horiz_channels = {}, []
-    for trace in st_acc:
-        if not np.isclose(trace.stats.delta, dt):
-            raise GMCFeatureError(
-                "The delta_t values are not matching across the components",
-                GMCSkipReason.DT,
-            )
-        if "Z" in trace.stats.channel:
-            acc_data["z"] = trace.data / G
-        else:
-            horiz_channels.append(trace.stats.channel[-1])
-            acc_data[trace.stats.channel[-1]] = trace.data / G
-
-    if len(acc_data) == 1 and "z" in acc_data:
+    # Acceleration in g, horizontals in E, N order (as for PhaseNet)
+    dt = st[0].stats.delta
+    if not all(np.isclose(trace.stats.delta, dt) for trace in st):
+        raise GMCFeatureError(
+            "The delta_t values are not matching across the components",
+            GMCSkipReason.DT,
+        )
+    vertical = [trace.data for trace in st if trace.stats.component == "Z"]
+    horizontals = [
+        trace.data
+        for trace in sorted(st, key=lambda trace: trace.stats.component)
+        if trace.stats.component != "Z"
+    ]
+    if len(vertical) == 1 and not horizontals:
         print(
             f"Record {mseed_ffp.stem} - Missing horizontal components, using vertical"
         )
-        acc_1 = acc_2 = acc_v = acc_data["z"]
-    elif len(acc_data) < 3:
+        acc_1 = acc_2 = acc_v = vertical[0]
+    elif len(vertical) != 1 or len(horizontals) != 2:
         raise GMCFeatureError("Missing components", GMCSkipReason.MISSING_COMPONENTS)
     else:
-        acc_1, acc_2, acc_v = (
-            acc_data[horiz_channels[0]],
-            acc_data[horiz_channels[1]],
-            acc_data["z"],
-        )
+        (acc_v,), (acc_1, acc_2) = vertical, horizontals
 
     if not acc_1.size == acc_2.size == acc_v.size:
         raise GMCFeatureError(
@@ -266,7 +225,7 @@ def load_record(
             "Record duration is not long enough", GMCSkipReason.RECORD_DURATION
         )
 
-    # Demean and detrend each component
+    # Demean and detrend each component, as gm_classifier did before the features
     acc = [
         signal.detrend(cur_acc - cur_acc.mean(), type="linear")
         for cur_acc in (acc_1, acc_2, acc_v)
