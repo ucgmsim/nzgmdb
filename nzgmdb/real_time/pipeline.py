@@ -121,11 +121,6 @@ def update_eq_source_table(
 def run_event(
     event_id: str,
     event_dir: Path,
-    gm_classifier_dir: Path,
-    conda_sh: Path,
-    gmc_activate: str,
-    gmc_predict_activate: str,
-    ko_matrix_path: Path,
     nzcvm_data_ffp: Path,
     add_seismic_now: bool = False,
     machine: cfg.MachineName = cfg.MachineName.LOCAL,
@@ -140,16 +135,6 @@ def run_event(
         The event ID.
     event_dir : Path
         The directory for the event to output to.
-    gm_classifier_dir : Path
-        Directory for gm_classifier.
-    conda_sh : Path
-        Path to the conda.sh script for environment activation.
-    gmc_activate : str
-        Command to activate gmc environment.
-    gmc_predict_activate : str
-        Command to activate gmc_predict environment.
-    ko_matrix_path : Path
-        Path to the KO matrix directory.
     nzcvm_data_ffp : Path
         Path to the nzcvm_data repository that stores the basin information.
     add_seismic_now : bool, optional
@@ -174,11 +159,6 @@ def run_event(
             return _run_event(
                 event_id,
                 event_dir,
-                gm_classifier_dir,
-                conda_sh,
-                gmc_activate,
-                gmc_predict_activate,
-                ko_matrix_path,
                 nzcvm_data_ffp,
                 add_seismic_now,
                 machine,
@@ -201,11 +181,6 @@ def run_event(
 def _run_event(
     event_id: str,
     event_dir: Path,
-    gm_classifier_dir: Path,
-    conda_sh: Path,
-    gmc_activate: str,
-    gmc_predict_activate: str,
-    ko_matrix_path: Path,
     nzcvm_data_ffp: Path,
     add_seismic_now: bool,
     machine: cfg.MachineName,
@@ -221,16 +196,6 @@ def _run_event(
         The event ID.
     event_dir : Path
         The directory for the event to output to.
-    gm_classifier_dir : Path
-        Directory for gm_classifier.
-    conda_sh : Path
-        Path to the conda.sh script for environment activation.
-    gmc_activate : str
-        Command to activate gmc environment.
-    gmc_predict_activate : str
-        Command to activate gmc_predict environment.
-    ko_matrix_path : Path
-        Path to the KO matrix directory.
     nzcvm_data_ffp : Path
         File path to the nzcvm data directory.
     add_seismic_now : bool
@@ -390,11 +355,6 @@ def _run_event(
 
     run_gmc.run_gmc_processing(
         event_dir,
-        gm_classifier_dir,
-        ko_matrix_path,
-        conda_sh,
-        gmc_activate,
-        gmc_predict_activate,
         config.get_n_procs(machine, cfg.WorkflowStep.GMC),
         allow_empty=True,
     )
@@ -446,11 +406,6 @@ def _run_event(
 
 def poll(
     main_dir: Path,
-    gm_classifier_dir: Path,
-    conda_sh: Path,
-    gmc_activate: str,
-    gmc_predict_activate: str,
-    ko_matrix_path: Path,
     nzcvm_data_ffp: Path,
     add_seismic_now: bool = False,
     machine: cfg.MachineName = cfg.MachineName.LOCAL,
@@ -466,16 +421,6 @@ def poll(
     ----------
     main_dir : Path
         The main directory for earthquake event data.
-    gm_classifier_dir : Path
-        Directory for gm_classifier.
-    conda_sh : Path
-        Path to the conda.sh script for environment activation.
-    gmc_activate : str
-        Command to activate gmc environment.
-    gmc_predict_activate : str
-        Command to activate gmc_predict environment.
-    ko_matrix_path : Path
-        Path to the KO matrix directory.
     nzcvm_data_ffp : Path
         File path to the nzcvm data directory.
     add_seismic_now : bool, optional
@@ -523,11 +468,6 @@ def poll(
                     result = run_event(
                         event_id,
                         event_dir,
-                        gm_classifier_dir,
-                        conda_sh,
-                        gmc_activate,
-                        gmc_predict_activate,
-                        ko_matrix_path,
                         nzcvm_data_ffp,
                         add_seismic_now,
                         machine,

@@ -10,8 +10,7 @@
 
 ```bash
 python -m nzgmdb.scripts.real_time_eq_runs poll-earthquake-data \
-    <main_dir> <gm_classifier_dir> <conda_sh> <gmc_activate> <gmc_predict_activate> \
-    <ko_matrix_path> <nzcvm_data_ffp> [--add-seismic-now] [--machine <machine>] [--no-profile]
+    <main_dir> <nzcvm_data_ffp> [--add-seismic-now] [--machine <machine>] [--no-profile]
 ```
 
 Every minute, this checks the GeoNet catalogue for events at or above `real_time_min_mag` (M3.5) in the NZ bounding box over the last 10 minutes. It runs `run-event` for each new event in `<main_dir>/<event_id>/`. Events whose folder already exists are skipped. Events with no stations are remembered, so they are not run again.
@@ -22,8 +21,7 @@ The poller keeps going through errors. If GeoNet can't be reached, the same time
 
 ```bash
 python -m nzgmdb.scripts.real_time_eq_runs run-event \
-    <event_id> <event_dir> <gm_classifier_dir> <conda_sh> <gmc_activate> <gmc_predict_activate> \
-    <ko_matrix_path> <nzcvm_data_ffp> [--add-seismic-now] [--machine <machine>] [--no-profile]
+    <event_id> <event_dir> <nzcvm_data_ffp> [--add-seismic-now] [--machine <machine>] [--no-profile]
 ```
 
 `<event_dir>` must already exist. Without `--add-seismic-now`, nothing is sent to SeismicNow or Slack and no CMT is launched, which is useful for testing:
@@ -31,14 +29,11 @@ python -m nzgmdb.scripts.real_time_eq_runs run-event \
 ```bash
 mkdir -p /data/real_time_test/2026p886116
 python -m nzgmdb.scripts.real_time_eq_runs run-event 2026p886116 /data/real_time_test/2026p886116 \
-    ~/gm_classifier ~/anaconda3/etc/profile.d/conda.sh \
-    "conda activate gmc_features" "conda activate gmc_predict" \
-    /path/to/KO_matrices /path/to/nzcvm_data --machine local
+    /path/to/nzcvm_data --machine local
 ```
 
 **Arguments**
 - **`<main_dir>`** / **`<event_dir>`** - Folder for all events (poll) or for this event (run-event)
-- **`<gm_classifier_dir>`**, **`<conda_sh>`**, **`<gmc_activate>`**, **`<gmc_predict_activate>`**, **`<ko_matrix_path>`** - As for [Phase Arrival](Phase-Arrival.md) and [GMC](GMC.md). `<gmc_activate>` is used for GMC feature extraction (PhaseNet runs inside the NZGMDB environment)
 - **`<nzcvm_data_ffp>`** - The `nzcvm_data` folder, as for [Fetching Site Table](Fetching-site-table.md)
 
 **Options**
