@@ -6,6 +6,7 @@
 * P picks are guided by the theoretical P arrival (ptime_est) with a fallback, and S picks follow P; new `p_wave_source` column (gross P errors vs GeoNet manual picks 12.7 % → 0.6 % on a test subset)
 * GMC now runs in-process: feature extraction is ported from gm_classifier and the classifier is a NumPy port of the Keras model (no gm_classifier checkout or gmc_features / gmc_predict conda environments). Scores and Fmin match the TensorFlow model to ~1e-6; `score_std`, `fmin_std` and `multi_std` are 0 as the model is deterministic
 * `run-full-nzgmdb`, `run_gmc` and the real-time scripts no longer take `gm_classifier_dir`, `conda_sh`, `gmc_activate`, `gmc_predict_activate` or the KO matrix folder; the GMC Konno-Ohmachi matrices are built by IM_calculation as needed
+* New `estimate-gmc` command and `nzgmdb.gmc.estimate.estimate_gmc` function give the GMC score, Fmin and multi-earthquake probability of a few mseed files (picks as in `estimate-p-wave`), without a full run
 * GMC `event_id` and `station` columns are taken from the record id (old numeric event ids got the year folder as `event_id`)
 * New `estimate-p-wave` command and `estimate.estimate_p_wave` function pick P and S for a few mseed files. The theoretical P comes from a given origin, the station extraction table, or the event id looked up in the FDSN `event_providers` set in config.yaml
 * SNR now scales the noise FAS by sqrt(Dn/Ds) (was Dn/Ds) via im-calculation 2026.12.1; SNR values and SNR-based fmin/fmax change

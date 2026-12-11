@@ -188,6 +188,7 @@ def estimate_p_wave(
     xml_dir: Path | None = None,
     station_extraction_ffp: Path | None = None,
     pick_method: str | None = None,
+    h5_ffp: Path | None = None,
 ) -> tuple[pd.DataFrame, pd.DataFrame]:
     """
     Pick the P and S waves for mseed files, with the theoretical P guiding the P pick
@@ -208,6 +209,8 @@ def estimate_p_wave(
         Station extraction table with ptime_est per evid and station, by default None
     pick_method : str, optional
         "ptime_est" or "argmax", by default None (phase_pick_method in config.yaml)
+    h5_ffp : Path, optional
+        HDF5 file to save the probability series to, by default None (not saved)
 
     Returns
     -------
@@ -254,7 +257,7 @@ def estimate_p_wave(
         )
         pick, skip = run_phasenet.process_mseed(
             mseed_file,
-            None,
+            h5_ffp,
             xml_dir=xml_dir,
             ptime_est=ptime_est,
             pick_method=pick_method,

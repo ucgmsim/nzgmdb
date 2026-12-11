@@ -7,7 +7,9 @@ import pandas as pd
 import pytest
 from obspy.signal.konnoohmachismoothing import calculate_smoothing_matrix
 
+from nzgmdb.gmc import estimate as gmc_estimate
 from nzgmdb.gmc import features, gmc_numpy
+from nzgmdb.phase_arrival import estimate as phase_estimate
 from nzgmdb.scripts import run_gmc
 
 # Raw features of 30 records (90 components) and the TensorFlow model outputs
@@ -140,3 +142,49 @@ def test_zero_pga_is_reported():
             (np.zeros(n), np.zeros(n)),
         )
     assert err.value.reason == features.GMCSkipReason.PGA_ZERO
+
+
+def test_estimate_gmc(monkeypatch: pytest.MonkeyPatch, model: gmc_numpy.GMCModel):
+    """estimate_gmc scores records with the picks joined and both steps' skips listed."""
+    with np.load(TF_REFERENCE_FFP) as npz:
+        ref = dict(npz)
+    ref_df = pd.DataFrame(
+        np.hstack([ref["raw_scalar"], ref["raw_snr"]]),
+        columns=[*model.scalar_names, *gmc_numpy.SNR_FEATURE_NAMES],
+        index=ref["record_id"],
+    ).assign(score=ref["score"])
+    record_ids = ["2025p985153_FAHS_HN_21", "2025p985153_FXBS_HN_20"]
+    feature_dfs = {
+        comp: ref_df.loc[[f"{rec}_{comp}" for rec in record_ids]]
+        .drop(columns="score")
+        .set_axis(pd.Index(record_ids, name="record_id"))
+        .assign(event_id="2025p985153", station=["FAHS", "FXBS"])
+        for comp in "XYZ"
+    }
+    picks_df = pd.DataFrame(
+        {"record_id": record_ids, "p_wave_ix": [3190, 3278], "s_wave_ix": [6082, 5732]}
+    )
+    bad_record = pd.DataFrame({"record_id": ["bad"], "reason": ["Invalid mseed file"]})
+
+    monkeypatch.setattr(gmc_estimate, "gather_inventories", lambda *args: None)
+    monkeypatch.setattr(
+        phase_estimate,
+        "estimate_p_wave",
+        lambda *args, **kwargs: (picks_df, bad_record),
+    )
+    monkeypatch.setattr(
+        run_gmc,
+        "extract_batch_features",
+        lambda *args: (feature_dfs, bad_record.assign(reason="empty")),
+    )
+    results_df, features_df, skipped_df = gmc_estimate.estimate_gmc(
+        [Path(f"{rec}.mseed") for rec in [*record_ids, "bad"]]
+    )
+
+    assert list(results_df["record_id"]) == [rec for rec in record_ids for _ in "XYZ"]
+    assert list(results_df["component"]) == list("XYZ") * 2
+    expected = ref_df.loc[results_df["record_id"] + "_" + results_df["component"]]
+    np.testing.assert_allclose(results_df["score"], expected["score"], rtol=1e-5)
+    assert list(results_df["p_wave_ix"]) == [3190] * 3 + [3278] * 3
+    assert len(features_df) == 6 and set(features_df["component"]) == set("XYZ")
+    assert list(skipped_df["step"]) == ["phase_arrival", "gmc"]

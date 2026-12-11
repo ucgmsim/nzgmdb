@@ -49,6 +49,31 @@ Building one takes ~0.8 s for 8192 frequencies (256 MB) and ~3 s for 16384 (1 GB
 
 ---
 
+## 🎯 Scores for a Few Records (`estimate-gmc`)
+
+To see the GMC score, Fmin and multi-earthquake probability of a few mseed files without a full NZGMDB run, use `estimate-gmc`. It writes no batch folders, phase table or `prob_series.h5`.
+
+```bash
+python -m nzgmdb.scripts.run_nzgmdb estimate-gmc 2025p985153_FXBS_HN_20.mseed [more.mseed ...] \
+    [--output-ffp scores.csv] [--features-ffp features.csv] [--xml-dir <dir>]
+```
+
+From Python:
+
+```python
+from nzgmdb.gmc import estimate
+
+results_df, features_df, skipped_df = estimate.estimate_gmc(mseed_files)
+```
+
+- **Picks:** made as in [`estimate-p-wave`](Phase-Arrival.md), so they match a full run. The theoretical P guiding the pick comes from `--origin-time` / `--origin-lat` / `--origin-lon` / `--origin-depth-km`, a `--station-extraction-ffp` table, or the event id looked up with the FDSN `event_providers`.
+- **Station metadata:** the StationXML in `--xml-dir`, otherwise the network's FDSN provider.
+- **Output:** one row per record component with `score`, `fmin`, `multi`, the P and S picks (`p_wave_ix`, `s_wave_ix`, their datetimes, `p_wave_source`) and `ptime_source`.
+- **Skipped records:** listed with the `reason` and the `step` that skipped them (`phase_arrival` or `gmc`, same reasons as `gmc_skipped_records.csv`).
+- **Features:** `--features-ffp` saves the 29 scalar and 100 SNR features of each component, to see why a record scored low.
+
+---
+
 ## 📋 Prerequisites
 
 The GMC step requires the following inputs from previous pipeline steps:
