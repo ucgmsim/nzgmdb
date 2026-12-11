@@ -361,17 +361,8 @@ def _run_event(
         timer.lap("seismic_now_add")
 
     # Continue the rest of the pipeline
-    run_phasenet_script_ffp = (
-        Path(__file__).parent.parent / "phase_arrival/run_phasenet.py"
-    )
     phase_n_procs = config.get_n_procs(machine, cfg.WorkflowStep.PHASE_TABLE)
-    run_nzgmdb.make_phase_arrival_table(
-        event_dir,
-        run_phasenet_script_ffp,
-        conda_sh,
-        gmc_activate,
-        phase_n_procs,
-    )
+    run_nzgmdb.make_phase_arrival_table(event_dir, phase_n_procs)
     timer.lap("phase_arrival")
 
     phase_table_path = (

@@ -218,6 +218,7 @@ def merge_flatfiles(main_dir: Path, bypass_records_ffp: Path = None):
                 "p_wave_ix",
                 "p_wave_datetime",
                 "p_wave_prob",
+                "p_wave_source",
                 "s_wave_ix",
                 "s_wave_datetime",
                 "s_wave_prob",
@@ -479,7 +480,9 @@ def merge_flatfiles(main_dir: Path, bypass_records_ffp: Path = None):
         ]
         # remove p_wave_ix of nan
         new_records = new_records.dropna(subset=["p_wave_ix"])
-        new_records = new_records[["record_id", "p_wave_ix"]]
+        new_records = new_records[["record_id", "p_wave_ix"]].assign(
+            p_wave_source="bypass"
+        )
         phase_table_df = pd.concat([phase_table_df, new_records])
 
     # Add in the default fmin values if they are nan
