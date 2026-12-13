@@ -4,7 +4,6 @@ Script to run the GMC processing for the NZGMDB.
 
 import functools
 import multiprocessing
-import sys
 import traceback
 from pathlib import Path
 from typing import Annotated
@@ -24,8 +23,18 @@ FEATURES_FILENAME = "features_comp_{}.csv"
 BATCH_SKIPPED_FILENAME = file_structure.SkippedRecordFilenames.GMC_SKIPPED_RECORDS
 COMPONENTS = ("X", "Y", "Z")
 
-# Loaded on first use, once per process
-_GMC_MODEL: gmc_numpy.GMCModel | None = None
+
+@functools.cache
+def get_gmc_model() -> gmc_numpy.GMCModel:
+    """
+    Load the GMC model, once per process
+
+    Returns
+    -------
+    gmc_numpy.GMCModel
+        The GMC model
+    """
+    return gmc_numpy.GMCModel()
 
 
 def get_gmc_errors(batch_dirs: list[Path]) -> pd.DataFrame:
@@ -137,10 +146,7 @@ def predict_features(feature_dfs: dict[str, pd.DataFrame]) -> pd.DataFrame:
     pd.DataFrame
         The GMC predictions for each record component
     """
-    global _GMC_MODEL
-    if _GMC_MODEL is None:
-        _GMC_MODEL = gmc_numpy.GMCModel()
-
+    model = get_gmc_model()
     comp_dfs = []
     for comp in COMPONENTS:
         comp_df = feature_dfs[comp]
@@ -154,13 +160,13 @@ def predict_features(feature_dfs: dict[str, pd.DataFrame]) -> pd.DataFrame:
         # Keep the columns the model needs so an empty batch still predicts
         feature_df = feature_df.reindex(
             columns=[
-                *_GMC_MODEL.scalar_names,
+                *model.scalar_names,
                 *gmc_numpy.SNR_FEATURE_NAMES,
                 "event_id",
                 "station",
             ]
         )
-    return _GMC_MODEL.predict_df(feature_df)
+    return model.predict_df(feature_df)
 
 
 def process_batch(
@@ -244,10 +250,6 @@ def process_batch(
         print(f"Successfully processed Batch {batch_num}")
     except Exception as e:  # noqa: BLE001
         print(f"Failed to process Batch {batch_num}: {str(e)}")
-    finally:
-        # Pool workers are terminated on exit, so flush their output first
-        sys.stdout.flush()
-        sys.stderr.flush()
 
 
 @cli.from_docstring(app)
@@ -376,6 +378,9 @@ def run_gmc_processing(
         # Use multiprocessing with starmap and the partial function (pending only)
         with multiprocessing.get_context("forkserver").Pool(n_procs) as p:
             p.starmap(process_partial, pending_jobs)
+            # Let the workers exit normally, so their buffered output is not lost
+            p.close()
+            p.join()
 
     # Combine only this run's batches, so batches from a run with a different gmc_n_batches are not mixed in
     dfs = []
