@@ -101,7 +101,7 @@ Each run folder has its own `cmt_run.log` with that run's full output. Its `resu
 
 For real-time events the Slack completion message adds a timing line, e.g. `Timing: total 1h42m (all_stations 50m, azimuth 48m, drop_outliers_dev 52m); slowest stages: greens_functions 61%, mt_inversion 18%, plots 9%`.
 
-The NZGMDB part of the real-time run (`real_time_eq_runs.py run-event`, up to the CMT launch) writes its own timings to `<event_dir>/nzgmdb_timings.csv`, one row per pipeline step. With `--profile` (the default) it also writes a cProfile dump of the main process to `<event_dir>/nzgmdb_profile.prof`. Steps that run in worker pools or conda subprocesses show up there only as waiting time, so use `nzgmdb_timings.csv` to see which step is slow.
+The NZGMDB part of the real-time run (`real_time_eq_runs.py run-event`, up to the CMT launch) writes its own timings to `<event_dir>/nzgmdb_timings.csv`, one row per pipeline step. With `--profile` (the default) it also writes a cProfile dump of the main process to `<event_dir>/nzgmdb_profile.prof`. Steps that run in worker pools show up there only as waiting time, so use `nzgmdb_timings.csv` to see which step is slow.
 
 View any profile with:
 

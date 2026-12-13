@@ -167,8 +167,12 @@ def initial_preprocessing(
         t = UTCDateTime(mseed[0].stats.starttime)
         resp = inv.get_response(mseed[0].id, t)
         ok, diff = check_sensitivity(resp)
-        paz = resp.get_paz()
-        has_paz = not (len(paz.poles) == 0 and len(paz.zeros) == 0)
+        try:
+            paz = resp.get_paz()
+            has_paz = len(paz.poles) > 0 or len(paz.zeros) > 0
+        except Exception:  # noqa: BLE001
+            # obspy raises a plain Exception when there is no PolesZerosResponseStage
+            has_paz = False
 
         # Checks that the response has poles and zeros and that the sensitivity mismatch is acceptable before applying the full remove_response method.
         if has_paz and ok:

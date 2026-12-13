@@ -28,26 +28,9 @@ cd nzgmdb
 pip install -e .
 ```
 
-### 2. Clone and Set Up `gm_classifier`
+PhaseNet P-wave picking and the GMC ground motion classification both run inside the NZGMDB environment (NumPy ports of the models), so no separate `gm_classifier` checkout or Conda environments are needed. The Konno-Ohmachi smoothing matrices are built as needed by [IM_calculation](https://github.com/ucgmsim/IM_calculation), so there are no KO matrix files to generate.
 
-`NZGMDB` depends on the [`gm_classifier`](https://github.com/ucgmsim/gm_classifier) repository, for performing:
-
-- **P-wave arrival detection**
-- **Ground motion classification using machine learning**
-
-Clone the repository:
-
-```bash
-git clone https://github.com/ucgmsim/gm_classifier.git
-```
-
-Then follow the instructions in the gm_classifier repository to create two Conda environments:
-
-- **gmc_features**: For feature extraction (PhaseNet P-wave picking now runs inside the NZGMDB environment)
-
-- **gmc_predict**: For feature classification
-
-### 3. Grab the NZCVM Basin data
+### 2. Grab the NZCVM Basin data
 
 The NZGMDB pipeline requires basin outlines from the `nzcvm_data` repository to assign basin names to stations.
 
@@ -68,16 +51,7 @@ Before running the full pipeline, ensure the following:
 
 - Your Python environment has the `nzgmdb` package installed
 
-- You have generated **KO (Konno-Ohmachi) matrices**. These are only needed by the GMC step and can be created using the tools in the `gm_classifier` repository. The readme in the `gm_classifier` repository provides instructions on how to generate these matrices.
-
-- You know the paths to:
-  - The cloned `gm_classifier` directory
-  - The `nzcvm_data` directory
-  - Your `conda.sh` initialization script
-  - The directory containing the generated KO matrices
-  - Your two Conda environments:
-    - `gmc_features` (for feature extraction)
-    - `gmc_predict` (for feature classification)
+- You know the path to the `nzcvm_data` directory
 
 ## 🚀 Running the Pipeline
 
@@ -91,12 +65,7 @@ python -m nzgmdb.scripts.run_nzgmdb run-full-nzgmdb \
   /output_dir \
   2000-01-01 \
   2024-12-31 \
-  /path/to/nzcvm_data \
-  /path/to/gm_classifier \
-  /path/to/conda.sh \
-  "conda activate gmc_features" \
-  "conda activate gmc_predict" \
-  /path/to/KO_matrices
+  /path/to/nzcvm_data
 ```
 
 ### 🔍 Argument Breakdown
@@ -107,11 +76,6 @@ python -m nzgmdb.scripts.run_nzgmdb run-full-nzgmdb \
 | `2000-01-01`                    | Start date for event selection                                              |
 | `2024-12-31`                    | End date for event selection                                                |
 | `/path/to/nzcvm_data`           | Path to the cloned `nzcvm_data` repository                                  |
-| `/path/to/gm_classifier`        | Path to the cloned `gm_classifier` repository                               |
-| `/path/to/conda.sh`             | Path to the Conda initialization script (e.g., `/opt/anaconda3/etc/profile.d/conda.sh`) |
-| `"conda activate gmc_features"` | Command to activate the feature extraction environment                      |
-| `"conda activate gmc_predict"`  | Command to activate the classification environment                          |
-| `/path/to/KO_matrices`          | Directory containing the pre-generated KO matrices (used by GMC)            |
 
 ### 📝 Additional Arguments
 

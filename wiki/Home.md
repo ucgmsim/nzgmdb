@@ -206,23 +206,19 @@ snr_fas/
 ```
 
 - **`gmc/`**  
-  Holds machine learning classification outputs, including Fmin values and quality scores for each waveform record. Files are grouped into batch folders (e.g., batch_0, batch_1, etc.) based on the number of parallel processes (n_procs) used during processing. Each batch folder contains the list of processed record IDs, extracted features, classification results, and corresponding logs.
+  Holds machine learning classification outputs, including Fmin values and quality scores for each waveform record. Files are grouped into batch folders (e.g., batch_0, batch_1, etc.) based on the number of parallel processes (n_procs) used during processing. Each batch folder contains the extracted features, classification results and the records skipped in that batch.
 
 ```
 gmc/
 ├── batch_0/
-│   ├── batch_0.txt                    # List of record IDs used in this batch
 │   ├── features_comp_X.csv            # Extracted features for X comp (Y and Z will be similar)
 │   ├── gmc_predictions.csv            # Final predictions with Fmin and quality scores
-│   ├── extract_features.log           # Log file for feature extraction
-│   └── predict.log                    # Log file for predictions
+│   └── gmc_skipped_records.csv        # Records with no features and the reason
 │
 ├── batch_1/
-│   ├── batch_1.txt
 │   ├── features_comp_X.csv
 │   ├── gmc_predictions.csv
-│   ├── extract_features.log
-│   └── predict.log
+│   └── gmc_skipped_records.csv
 │
 ├── ...
 ```
