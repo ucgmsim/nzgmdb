@@ -61,7 +61,7 @@ class Source:
     """
     Rupture of the event, one or more planes.
 
-    Parameters
+    Attributes
     ----------
     mag : float
         Magnitude
@@ -95,7 +95,14 @@ class Source:
 
     @property
     def tect_type(self):
-        """OpenQuake tectonic type of the event (active shallow when unknown)."""
+        """
+        OpenQuake tectonic type of the event (active shallow when unknown).
+
+        Returns
+        -------
+        constants.TectType
+            The tectonic type
+        """
         return TECT_TYPES.get(self.tect_class, constants.TectType.ACTIVE_SHALLOW)
 
 
@@ -330,7 +337,7 @@ def fault_distances(source: Source, lats: np.ndarray, lons: np.ndarray):
     Returns
     -------
     pd.DataFrame
-        rrup, rjb, rx, ry (km)
+        Rrup, Rjb, Rx and Ry (km) per point
     """
     spacing_m = 1000 / FAULT_POINTS_PER_KM
     points, header = [], []
@@ -447,7 +454,7 @@ def predict(source: Source, sites: pd.DataFrame, im: str, period: float | None =
     Returns
     -------
     pd.DataFrame
-        mean (ln, g or cm/s), tau and phi (ln units) per site
+        Mean (ln, g or cm/s), tau and phi (ln units) per site
     """
     weights = wrapper.load_gmm_logic_tree_config(
         GMM_LOGIC_TREE, source.tect_type, "pSA"
@@ -524,7 +531,21 @@ def correlation_range_km(im: str, period: float | None = None):
 def _pairwise_km(
     lat_1: np.ndarray, lon_1: np.ndarray, lat_2: np.ndarray, lon_2: np.ndarray
 ):
-    """Great circle distances (km) between two sets of points, shape (len 1, len 2)."""
+    """
+    Great circle distances between two sets of points.
+
+    Parameters
+    ----------
+    lat_1, lon_1 : np.ndarray
+        First set of points, degrees
+    lat_2, lon_2 : np.ndarray
+        Second set of points, degrees
+
+    Returns
+    -------
+    np.ndarray
+        (len 1, len 2) distances, km
+    """
     p1, p2 = np.radians(lat_1)[:, None], np.radians(lat_2)[None, :]
     dl = np.radians(lon_2)[None, :] - np.radians(lon_1)[:, None]
     a = np.sin((p2 - p1) / 2) ** 2 + np.cos(p1) * np.cos(p2) * np.sin(dl / 2) ** 2
@@ -536,7 +557,7 @@ class Conditioned:
     """
     A field conditioned on observations.
 
-    Parameters
+    Attributes
     ----------
     mean : np.ndarray
         Conditioned ln mean per grid site
@@ -573,10 +594,12 @@ def condition(
 
     Parameters
     ----------
-    grid_pred, obs_pred : pd.DataFrame
-        predict results (mean, tau, phi) at the grid sites and the stations
+    grid_pred : pd.DataFrame
+        Prediction (mean, tau, phi) at the grid sites
     grid_lat, grid_lon : np.ndarray
         Grid site coordinates (1-D, same length as grid_pred)
+    obs_pred : pd.DataFrame
+        Prediction (mean, tau, phi) at the stations
     obs_ln : np.ndarray
         Observed ln IMs at the stations (NaN to skip a station)
     obs_lat, obs_lon : np.ndarray
@@ -636,7 +659,7 @@ def mmi_from_pgv(ln_pgv: np.ndarray):
     mmi : np.ndarray
         MMI, clipped to 1 to 10
     slope : np.ndarray
-        dMMI / d ln PGV, for propagating the uncertainty
+        Derivative dMMI / d ln PGV, for propagating the uncertainty
     """
     log_pgv = np.asarray(ln_pgv) / np.log(10)
     low = log_pgv <= 0.53
@@ -660,7 +683,7 @@ def load_observations(event_dir: Path):
     Returns
     -------
     pd.DataFrame
-        sta, lat, lon, Vs30, Z1.0 (km) and ln PGA / PGV / pSA_T columns
+        Columns sta, lat, lon, Vs30, Z1.0 (km) and ln PGA / PGV / pSA_T
     """
     flatfile_dir = file_structure.get_flatfile_dir(event_dir)
     ffp = flatfile_dir / file_structure.FlatfileNames.GROUND_MOTION_IM_ROTD50_FLAT
@@ -968,6 +991,17 @@ def generate_shakemap(
 
 
 def _write_json(ffp: Path, data: dict, indent: int | None = None):
-    """Write JSON compactly (or indented)."""
+    """
+    Write JSON compactly (or indented).
+
+    Parameters
+    ----------
+    ffp : Path
+        Output file
+    data : dict
+        The JSON data
+    indent : int, optional
+        Indent, compact without one
+    """
     with open(ffp, "w") as f:
         json.dump(data, f, indent=indent, separators=None if indent else (",", ":"))

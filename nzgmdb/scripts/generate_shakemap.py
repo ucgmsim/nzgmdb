@@ -16,7 +16,14 @@ class Thread(Protocol):
     """A Slack thread to reply in (e.g. the real-time pipeline's event thread)."""
 
     def reply(self, message: str) -> None:
-        """Reply in the thread."""
+        """
+        Reply in the thread.
+
+        Parameters
+        ----------
+        message : str
+            The reply
+        """
 
 
 def run_shakemap_step(
