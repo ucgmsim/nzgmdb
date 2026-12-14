@@ -110,9 +110,12 @@ def write_event(event_dir: Path, stations: pd.DataFrame, mag: float = 5.0):
         flatfile_dir / file_structure.FlatfileNames.EARTHQUAKE_SOURCE_GEOMETRY,
         index=False,
     )
-    stations.to_parquet(
-        flatfile_dir / file_structure.FlatfileNames.GROUND_MOTION_IM_ROTD50_FLAT
-    )
+    # parquet on main, csv on the real-time branch
+    ffp = flatfile_dir / file_structure.FlatfileNames.GROUND_MOTION_IM_ROTD50_FLAT
+    if ffp.suffix == ".parquet":
+        stations.to_parquet(ffp)
+    else:
+        stations.to_csv(ffp, index=False)
 
 
 def test_source_from_geometry_table(tmp_path: Path):
