@@ -2,21 +2,27 @@
 
 import time
 from pathlib import Path
-from typing import Annotated
+from typing import Annotated, Protocol
 
 import typer
 
 from nzgmdb.calculation import shakemap
-from nzgmdb.management import slack
 from qcore import cli
 
 app = typer.Typer(pretty_exceptions_enable=False)
 
 
+class Thread(Protocol):
+    """A Slack thread to reply in (e.g. the real-time pipeline's event thread)."""
+
+    def reply(self, message: str) -> None:
+        """Reply in the thread."""
+
+
 def run_shakemap_step(
     event_dir: Path,
     stage: str,
-    thread: slack.EventThread | None = None,
+    thread: Thread | None = None,
     cmt_solution_ffp: Path | None = None,
 ) -> bool:
     """
@@ -28,7 +34,7 @@ def run_shakemap_step(
         The event directory
     stage : str
         Pipeline stage (basic, final or cmt)
-    thread : slack.EventThread, optional
+    thread : Thread, optional
         Slack thread of the event, for the summary or failure reply
     cmt_solution_ffp : Path, optional
         CMT solution to take the magnitude and centroid from
@@ -46,7 +52,9 @@ def run_shakemap_step(
     except Exception as exc:  # noqa: BLE001
         print(f"[shakemap] {stage} ShakeMap failed for {event_dir.name}: {exc!r}")
         if thread is not None:
-            thread.reply(f"⚠️ NZ ShakeMap ({stage}) failed: {slack.format_error(exc)}")
+            thread.reply(
+                f"⚠️ NZ ShakeMap ({stage}) failed: `{type(exc).__name__}: {str(exc)[:500]}`"
+            )
         return False
     print(f"[shakemap] {out_dir} ({stage}) in {time.monotonic() - start:.1f} s")
     if thread is not None:

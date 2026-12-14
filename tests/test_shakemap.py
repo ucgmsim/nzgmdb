@@ -47,7 +47,7 @@ def make_source(mag: float = 5.0):
     corners = grid.grid_corners(
         np.array([EV_LAT, EV_LON]), 90.0, 180.0, ztor, ztor + width, length, 0.0001
     )
-    corners = np.asarray(corners, dtype=float)
+    corners = np.asarray(corners, dtype=float)[None]
     return shakemap.Source(
         mag=mag,
         hyp_lat=EV_LAT,
@@ -65,18 +65,20 @@ def make_source(mag: float = 5.0):
     )
 
 
-def write_event(event_dir: Path, stations: pd.DataFrame, mag: float = 5.0):
-    """Minimal merged flatfiles for generate_shakemap."""
+def source_rows(event_id: str, mag: float = 5.0):
+    """Source table and geometry table rows (corner depths in km) for the test plane."""
     source = make_source(mag)
-    flatfile_dir = file_structure.get_flatfile_dir(event_dir)
-    flatfile_dir.mkdir(parents=True)
     row = {
-        "evid": event_dir.name,
+        "evid": event_id,
         "lat": EV_LAT,
         "lon": EV_LON,
         "depth": EV_DEPTH,
         "mag": mag,
         "tect_class": "Crustal",
+    }
+    plane = {
+        "evid": event_id,
+        "plane_id": 1,
         "strike": 90.0,
         "dip": 89.9,
         "rake": 180.0,
@@ -87,19 +89,64 @@ def write_event(event_dir: Path, stations: pd.DataFrame, mag: float = 5.0):
         "hyp_lat": EV_LAT,
         "hyp_lon": EV_LON,
     }
-    for i, (lat, lon, depth) in enumerate(source.corners):
-        row |= {
+    for i, (lat, lon, depth) in enumerate(source.corners[0]):
+        plane |= {
             f"corner_{i}_lat": lat,
             f"corner_{i}_lon": lon,
-            f"corner_{i}_depth": depth,
+            f"corner_{i}_depth": depth / 1000,
         }
+    return row, plane
+
+
+def write_event(event_dir: Path, stations: pd.DataFrame, mag: float = 5.0):
+    """Minimal merged flatfiles for generate_shakemap, as the current pipeline writes them."""
+    flatfile_dir = file_structure.get_flatfile_dir(event_dir)
+    flatfile_dir.mkdir(parents=True)
+    row, plane = source_rows(event_dir.name, mag)
     pd.DataFrame([row]).to_csv(
         flatfile_dir / file_structure.FlatfileNames.EARTHQUAKE_SOURCE_TABLE, index=False
     )
-    stations.to_csv(
-        flatfile_dir / file_structure.FlatfileNames.GROUND_MOTION_IM_ROTD50_FLAT,
+    pd.DataFrame([plane]).to_csv(
+        flatfile_dir / file_structure.FlatfileNames.EARTHQUAKE_SOURCE_GEOMETRY,
         index=False,
     )
+    # parquet on main, csv on the real-time branch
+    ffp = flatfile_dir / file_structure.FlatfileNames.GROUND_MOTION_IM_ROTD50_FLAT
+    if ffp.suffix == ".parquet":
+        stations.to_parquet(ffp)
+    else:
+        stations.to_csv(ffp, index=False)
+
+
+def test_source_from_geometry_table(tmp_path: Path):
+    """Planes come from the geometry table (km depths), older flatfiles from the source table (m)."""
+    flatfile_dir = file_structure.get_flatfile_dir(tmp_path)
+    flatfile_dir.mkdir(parents=True)
+    row, plane = source_rows("2026p000001")
+    plane_2 = plane | {"plane_id": 2, "f_length": 6.0, "z_bor": 12.0}
+    pd.DataFrame([row]).to_csv(
+        flatfile_dir / file_structure.FlatfileNames.EARTHQUAKE_SOURCE_TABLE, index=False
+    )
+    pd.DataFrame([plane_2, plane]).to_csv(
+        flatfile_dir / file_structure.FlatfileNames.EARTHQUAKE_SOURCE_GEOMETRY,
+        index=False,
+    )
+    source = shakemap.source_from_flatfile(tmp_path)
+    assert source.corners.shape == (2, 4, 3)
+    np.testing.assert_allclose(source.corners[0], make_source().corners[0])
+    assert source.length == pytest.approx(10.0)
+    assert source.zbot == 12.0
+
+    # Older layout: one plane in the source table, corner depths in m
+    (flatfile_dir / file_structure.FlatfileNames.EARTHQUAKE_SOURCE_GEOMETRY).unlink()
+    legacy = row | {
+        k: v * (1000 if k.endswith("_depth") else 1) for k, v in plane.items()
+    }
+    pd.DataFrame([legacy]).to_csv(
+        flatfile_dir / file_structure.FlatfileNames.EARTHQUAKE_SOURCE_TABLE, index=False
+    )
+    source = shakemap.source_from_flatfile(tmp_path)
+    np.testing.assert_allclose(source.corners, make_source().corners)
 
 
 def test_make_grid_extent_and_spacing():

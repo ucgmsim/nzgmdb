@@ -59,7 +59,7 @@ TECT_TYPES = {
 @dataclass
 class Source:
     """
-    Rupture of the event, a single plane.
+    Rupture of the event, one or more planes.
 
     Parameters
     ----------
@@ -68,13 +68,13 @@ class Source:
     hyp_lat, hyp_lon, hyp_depth : float
         Hypocentre, degrees and km
     strike, dip, rake : float
-        Plane orientation, degrees
+        Orientation of the first plane, degrees
     length, width : float
-        Plane length along strike and width down dip, km
+        Total length along strike and width down dip of the first plane, km
     ztor, zbot : float
-        Depth to the top and bottom of the plane, km
+        Depth to the top and bottom of the rupture, km
     corners : np.ndarray
-        (4, 3) plane corners as lat, lon, depth (m), in the flatfile order
+        (n planes, 4, 3) plane corners as lat, lon, depth (m), in the flatfile order
     tect_class : str
         NZGMDB tectonic class (Crustal, Interface, Slab, ...)
     """
@@ -99,9 +99,39 @@ class Source:
         return TECT_TYPES.get(self.tect_class, constants.TectType.ACTIVE_SHALLOW)
 
 
+def _plane_corners(rows: pd.DataFrame, zbot_km: float):
+    """
+    (n planes, 4, 3) corners as lat, lon, depth (m) from corner_<i>_lat/lon/depth columns.
+
+    Parameters
+    ----------
+    rows : pd.DataFrame
+        One row per plane
+    zbot_km : float
+        Bottom of the rupture, km, to tell corner depths in km (current) from m (older flatfiles)
+
+    Returns
+    -------
+    np.ndarray
+        The corners
+    """
+    corners = np.stack(
+        [
+            rows[[f"corner_{i}_lat", f"corner_{i}_lon", f"corner_{i}_depth"]].to_numpy(
+                float
+            )
+            for i in range(4)
+        ],
+        axis=1,
+    )
+    if np.nanmax(corners[..., 2]) <= 2 * max(zbot_km, 1.0):
+        corners[..., 2] *= 1000
+    return corners
+
+
 def source_from_flatfile(event_dir: Path):
     """
-    The event's rupture from its earthquake source table.
+    The event's rupture from its earthquake source table (and source geometry table if present).
 
     Parameters
     ----------
@@ -115,28 +145,37 @@ def source_from_flatfile(event_dir: Path):
     """
     flatfile_dir = file_structure.get_flatfile_dir(event_dir)
     row = pd.read_csv(
-        flatfile_dir / file_structure.FlatfileNames.EARTHQUAKE_SOURCE_TABLE
+        flatfile_dir / file_structure.FlatfileNames.EARTHQUAKE_SOURCE_TABLE,
+        dtype={"evid": str},
     ).iloc[0]
-    corners = np.array(
-        [
-            [row[f"corner_{i}_lat"], row[f"corner_{i}_lon"], row[f"corner_{i}_depth"]]
-            for i in range(4)
-        ],
-        dtype=float,
+    # Planes are in the geometry table, older flatfiles have one plane in the source table
+    planes = row.to_frame().T
+    geometry_ffp = (
+        flatfile_dir / file_structure.FlatfileNames.EARTHQUAKE_SOURCE_GEOMETRY
     )
+    if geometry_ffp.exists():
+        geometry = pd.read_csv(geometry_ffp, dtype={"evid": str})
+        geometry = geometry[geometry["evid"] == str(row["evid"])]
+        if not geometry.empty:
+            planes = (
+                geometry.sort_values("plane_id") if "plane_id" in geometry else geometry
+            )
+    first = planes.iloc[0]
+    ztor = float(planes["z_tor"].astype(float).min())
+    zbot = float(planes["z_bor"].astype(float).max())
     return Source(
         mag=float(row["mag"]),
-        hyp_lat=float(row.get("hyp_lat", row["lat"])),
-        hyp_lon=float(row.get("hyp_lon", row["lon"])),
+        hyp_lat=float(first.get("hyp_lat", row["lat"])),
+        hyp_lon=float(first.get("hyp_lon", row["lon"])),
         hyp_depth=float(row["depth"]),
-        strike=float(row["strike"]),
-        dip=float(row["dip"]),
-        rake=float(row["rake"]),
-        length=float(row["f_length"]),
-        width=float(row["f_width"]),
-        ztor=float(row["z_tor"]),
-        zbot=float(row["z_bor"]),
-        corners=corners,
+        strike=float(first["strike"]),
+        dip=float(first["dip"]),
+        rake=float(first["rake"]),
+        length=float(planes["f_length"].astype(float).sum()),
+        width=float(first["f_width"]),
+        ztor=ztor,
+        zbot=zbot,
+        corners=_plane_corners(planes, zbot),
         tect_class=str(row["tect_class"]),
     )
 
@@ -161,8 +200,8 @@ def apply_cmt(source: Source, cmt_solution_ffp: Path):
     d_lat = float(cmt["Latitude"]) - source.hyp_lat
     d_lon = float(cmt["Longitude"]) - source.hyp_lon
     corners = source.corners.copy()
-    corners[:, 0] += d_lat
-    corners[:, 1] += d_lon
+    corners[..., 0] += d_lat
+    corners[..., 1] += d_lon
     return Source(
         **{
             **source.__dict__,
@@ -279,7 +318,7 @@ def sample_vs30(lats: np.ndarray, lons: np.ndarray, raster_ffp: Path | None = No
 
 def fault_distances(source: Source, lats: np.ndarray, lons: np.ndarray):
     """
-    Rrup, Rjb, Rx and Ry from the rupture plane to points at the surface.
+    Rrup, Rjb, Rx and Ry from the rupture planes to points at the surface.
 
     Parameters
     ----------
@@ -294,20 +333,23 @@ def fault_distances(source: Source, lats: np.ndarray, lons: np.ndarray):
         rrup, rjb, rx, ry (km)
     """
     spacing_m = 1000 / FAULT_POINTS_PER_KM
-    mesh = grid.coordinate_meshgrid(
-        source.corners[0], source.corners[1], source.corners[2], spacing_m
-    )
-    fault_points = mesh.reshape(-1, 3)[:, [1, 0, 2]]
-    fault_points[:, 2] /= 1000
-    header = [
-        {
-            "nstrike": max(1, round(source.length * FAULT_POINTS_PER_KM)),
-            "ndip": max(1, round(source.width * FAULT_POINTS_PER_KM)),
-            "strike": source.strike,
-            "length": source.length,
-            "width": source.width,
-        }
-    ]
+    points, header = [], []
+    for plane in source.corners:
+        # (n dip, n strike, 3) lat, lon, depth (m)
+        mesh = grid.coordinate_meshgrid(plane[0], plane[1], plane[2], spacing_m)
+        plane_points = mesh.reshape(-1, 3)[:, [1, 0, 2]]
+        plane_points[:, 2] /= 1000
+        points.append(plane_points)
+        header.append(
+            {
+                "nstrike": mesh.shape[1],
+                "ndip": mesh.shape[0],
+                "strike": source.strike,
+                "length": source.length,
+                "width": source.width,
+            }
+        )
+    fault_points = np.concatenate(points)
     sites = np.column_stack([lons, lats, np.zeros(len(lats))])
     rrup, rjb = src_site_dist.calc_rrup_rjb(fault_points, sites)
     rx, ry = src_site_dist.calc_rx_ry(fault_points, header, sites)
@@ -622,9 +664,12 @@ def load_observations(event_dir: Path):
     """
     flatfile_dir = file_structure.get_flatfile_dir(event_dir)
     ffp = flatfile_dir / file_structure.FlatfileNames.GROUND_MOTION_IM_ROTD50_FLAT
+    # Older flatfiles are csv
+    if not ffp.exists():
+        ffp = ffp.with_suffix(".csv")
     if not ffp.exists():
         return pd.DataFrame()
-    df = pd.read_csv(ffp)
+    df = pd.read_parquet(ffp) if ffp.suffix == ".parquet" else pd.read_csv(ffp)
     if {"score_X", "score_Y"} <= set(df.columns):
         score = df[["score_X", "score_Y"]].min(axis=1)
         df = df[score.isna() | (score >= 0.5)]
