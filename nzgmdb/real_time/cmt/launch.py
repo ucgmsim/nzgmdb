@@ -1,5 +1,5 @@
 """
-Launch the relocation + BayesISOLA 0.4 CMT pipeline as a detached background
+Launch the relocation + BayesISOLA CMT pipeline as a detached background
 subprocess, and
 notify Slack when it finishes.
 """
@@ -248,12 +248,13 @@ def launch_cmt_background(
     threads: int | None = None,
     slack_thread: slack.EventThread | None = None,
     update_seismic_now: bool = False,
+    machine: str | None = None,
 ) -> subprocess.Popen:
     """
     Launch the CMT pipeline for one event as a detached background process.
 
     The pipeline runs from ``nzgmdb.scripts.run_auto_cmt``
-    (``real_time.cmt.pipeline``: NonLinLoc relocation, BayesISOLA 0.4
+    (``real_time.cmt.pipeline``: NonLinLoc relocation, BayesISOLA
     jackknife baseline and automatic pruning), so this function only
     launches and reports on it.
     The subprocess is started in its own session (``start_new_session=True``),
@@ -296,6 +297,9 @@ def launch_cmt_background(
     update_seismic_now : bool, optional
         Ask SeismicNow to apply the CMT solution once the pipeline finishes,
         by default False.
+    machine : str, optional
+        Machine name for the relocation paths in machine_config.yaml, by
+        default the pipeline's own default.
 
     Returns
     -------
@@ -325,6 +329,8 @@ def launch_cmt_background(
         cmd += ["--threads", str(threads)]
     if update_seismic_now:
         cmd.append("--update-seismic-now")
+    if machine is not None:
+        cmd += ["--machine", machine]
     if slack_thread is not None and slack_thread.ts is not None:
         cmd += [
             "--slack-thread-ts",

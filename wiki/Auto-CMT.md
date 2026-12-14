@@ -1,20 +1,20 @@
 # Auto CMT
 
-`nzgmdb/scripts/run_auto_cmt.py` (CLI) with `nzgmdb/real_time/cmt/` (logic) runs an automated 1-D centroid moment tensor (CMT) inversion for one event. It first relocates the event with NonLinLoc in the 3-D NZ velocity model, then runs one BayesISOLA 0.4 inversion from the relocated start (the "baseline") and lets BayesISOLA's automatic pruning try removing or adding stations. The inversion comes from the [`cmt_solutions`](https://github.com/ucgmsim/cmt_solutions) package (`auto_cmt.relocate_event` and `auto_cmt.run_v04`).
+`nzgmdb/scripts/run_auto_cmt.py` (CLI) with `nzgmdb/real_time/cmt/` (logic) runs an automated 1-D centroid moment tensor (CMT) inversion for one event. It first relocates the event with NonLinLoc in the 3-D NZ velocity model, then runs one BayesISOLA inversion from the relocated start (the "baseline") and lets BayesISOLA's automatic pruning try removing or adding stations. The inversion comes from the [`cmt_solutions`](https://github.com/ucgmsim/cmt_solutions) package (`auto_cmt.relocate_event` and `auto_cmt.run_event`). Relocation setup (NonLinLoc build, SFile) is described on the cmt_solutions [Auto relocation](https://github.com/ucgmsim/cmt_solutions/wiki/Auto-relocation) page.
 
 The real-time pipeline (`real_time_eq_runs.py`) launches it in the background once an event is finalised in SeismicNow, and posts the result to the event's Slack thread. You can also run it by hand for any past event NZGMDB has processed.
 
 ## Workflow
 
 1. **Relocation** (`auto_cmt.relocate_event`)
-   - Uses NZGMDB's own PhaseNet picks from `flatfiles/phase_arrival_table.csv`, so PhaseNet does not run again. It keeps one record per station (HH, then BH, HN, BN) and picks with score ≥ 0.30 (P) and ≥ 0.20 (S).
+   - Uses NZGMDB's own PhaseNet picks from `flatfiles/phase_arrival_table.csv`, so PhaseNet does not run again. It keeps ground-level broadband records only (HH, then BH; one per station) and picks with score ≥ 0.30 (P) and ≥ 0.20 (S).
    - Screens the picks against iasp91 (max residual 5 s for P, 8 s for S), then locates with NonLinLoc (EDT_OT_WT) in travel-time grids built from the NZCVM SFile.
    - Writes `relocation/relocated_event.csv`. If it fails, the catalogue location is kept.
 2. **Using the relocation** (`auto_cmt.relocation.apply_relocation`)
    - The epicentre is used when at least 4 stations located it and the 95% horizontal ellipse is ≤ 60 km.
    - The depth is used when its 95% interval is ≤ 10 km and it is ≥ 3 km. The decision is in `relocation_decision.csv`.
    - The centroid depth search is ± max(2 × depth95, 10 km) around the relocated depth, or 0.3–3 × the catalogue depth when the depth is not used.
-3. **Baseline** (BayesISOLA 0.4 `run_auto_cmt`)
+3. **Baseline** (BayesISOLA `run_auto_cmt`)
    - Waveform QC removes clipped, gappy and flatlined stations, and mouse detection removes glitched components.
    - Azimuth control keeps at most 3 stations per sector (min 2 sectors). The rest become reserves with Green's functions computed.
    - A collective station jackknife checks whether the mechanism is stable (`consensus`, `ambiguous`, …).
@@ -25,7 +25,7 @@ The real-time pipeline (`real_time_eq_runs.py`) launches it in the background on
 
 ### Inversion settings
 
-These are the v0.4 notebook settings, in `auto_cmt.run_v04.V04_CMT_SETTINGS`:
+The settings are in `auto_cmt.run_event.CMT_SETTINGS`:
 
 | Setting | Value |
 |---|---|
@@ -56,8 +56,9 @@ python -m nzgmdb.scripts.run_auto_cmt run-cmt-pipeline <event_id> <event_dir>/cm
 | `--event-csv` | built from GeoNet | Event CSV (`evid, datetime, lat, lon, depth, mag`) |
 | `--event-dir` | parent of the output folder | NZGMDB event folder with the picks, StationXML and miniSEED for the relocation |
 | `--relocate` / `--no-relocate` | on | Relocate with NonLinLoc first |
-| `--model-sfile` | `/scratch/joel_tmp/reloc/vm/nz_gmdb_1km_300km_ep_q.sfile` | 3-D velocity model SFile for the relocation |
-| `--nll-bin` | `/scratch/joel_tmp/reloc/NonLinLoc/src/bin` | NonLinLoc binaries |
+| `--machine` | `local` | Machine whose `relocation_sfile` and `nll_bin` in `nzgmdb/config/machine_config.yaml` are used |
+| `--model-sfile` | machine's `relocation_sfile` | 3-D velocity model SFile for the relocation |
+| `--nll-bin` | machine's `nll_bin`, else `PATH` | NonLinLoc `Grid2Time`/`NLLoc` folder |
 | `--real-time` | off | Use GeoNet's near-real-time FDSN service |
 | `--threads` | 16 | Axitra/inversion processes |
 | `--nz-3dvm-path` | bundled `nz3dvm_2p3.csv` | 3-D NZ velocity model for the 1-D station models |
@@ -68,7 +69,7 @@ python -m nzgmdb.scripts.run_auto_cmt run-cmt-pipeline <event_id> <event_dir>/cm
 
 Slack messages need the `SLACK_BOT_TOKEN` and `SLACK_CHANNEL` environment variables. Without them, Slack calls are logged as failures and skipped, and the pipeline carries on.
 
-BayesISOLA 0.4.0 needs numpy < 2.5 (`np.linalg.eig` returns complex values from 2.5), so NZGMDB pins `numpy==2.4.6` until that is fixed (ucgmsim/cmt_solutions#29).
+BayesISOLA needs numpy < 2.5 (`np.linalg.eig` returns complex values from 2.5), so NZGMDB pins `numpy==2.4.6` until that is fixed (ucgmsim/cmt_solutions#29).
 
 ## Outputs
 
@@ -82,7 +83,7 @@ cmt_1d/
 │   ├── network/             # NonLinLoc run: arrival residuals, scatter, hyp files
 │   └── figures/             # location map, sections, residuals
 ├── relocation_decision.csv  # whether the relocated epicentre / depth were used, and why
-├── baseline/                # BayesISOLA 0.4 baseline run (cleaned)
+├── baseline/                # BayesISOLA baseline run (cleaned)
 │   ├── metadata/            # station_selection.csv (QC, azimuth sectors, reserves), mouse_qc.csv
 │   ├── results/             # solution, station_df, jackknife tables, timings
 │   ├── pruning_decision.csv, pruning_trials.csv

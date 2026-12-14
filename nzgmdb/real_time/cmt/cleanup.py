@@ -21,12 +21,12 @@ CLEANUP_KEEP = {
     "index.html",
     "log.txt",
     "log_green.txt",
-    # BayesISOLA 0.4 pruning audit, written in the baseline run folder
+    # BayesISOLA pruning audit, written in the baseline run folder
     "pruning_decision.csv",
     "pruning_trials.csv",
 }
 
-# BayesISOLA 0.4 pruning trials are run folders inside the baseline run folder
+# BayesISOLA pruning trials are run folders inside the baseline run folder
 TRIAL_DIR_PREFIX = "candidate_"
 
 
@@ -35,7 +35,7 @@ def find_cmt_run_dirs(path: Path) -> list[Path]:
     Find all CMT run folders at or below a path.
 
     A run folder is any folder containing results/solution_summary.csv,
-    including the BayesISOLA 0.4 pruning trials (candidate_*) in a baseline.
+    including the BayesISOLA pruning trials (candidate_*) in a baseline.
 
     Parameters
     ----------

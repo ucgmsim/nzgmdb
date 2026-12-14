@@ -1,6 +1,6 @@
 """
 Automated CMT pipeline for one event: NonLinLoc relocation from NZGMDB's
-PhaseNet picks, then a BayesISOLA 0.4 collective jackknife baseline and automatic pruning.
+PhaseNet picks, then a BayesISOLA collective jackknife baseline and automatic pruning.
 """
 
 import logging
@@ -10,19 +10,14 @@ from pathlib import Path
 
 import matplotlib
 import pandas as pd
-from auto_cmt.relocate_event import (
-    DEFAULT_NLL_BIN,
-    DEFAULT_SFILE,
-    RELOCATED_EVENT_FILENAME,
-    relocate_from_nzgmdb,
-)
+from auto_cmt.relocate_event import RELOCATED_EVENT_FILENAME, relocate_from_nzgmdb
 from auto_cmt.run_cmt import (
     DEFAULT_NZ_3DVM_PATH,
     DEFAULT_THREADS,
     build_nz_velocity_grid,
     load_event_row,
 )
-from auto_cmt.run_v04 import BASELINE_DIRNAME, run_cmt_v04
+from auto_cmt.run_event import BASELINE_DIRNAME, run_event
 from auto_cmt.timing import TIMINGS_FILENAME as STAGE_TIMINGS_FILENAME
 
 from nzgmdb.data_retrieval import geonet
@@ -167,15 +162,15 @@ def run_pipeline(
     threads: int = DEFAULT_THREADS,
     nz_3dvm_path: Path = DEFAULT_NZ_3DVM_PATH,
     relocate: bool = True,
-    model_sfile: Path = DEFAULT_SFILE,
-    nll_bin: Path = DEFAULT_NLL_BIN,
+    model_sfile: Path | None = None,
+    nll_bin: Path | None = None,
     skip_cleanup: bool = False,
     slack_thread_ts: str | None = None,
     slack_summary: str = "",
     update_seismic_now: bool = False,
 ) -> pd.DataFrame:
     """
-    Relocate one event from its NZGMDB picks and run the BayesISOLA 0.4 CMT
+    Relocate one event from its NZGMDB picks and run the BayesISOLA CMT
 
     Parameters
     ----------
@@ -198,9 +193,10 @@ def run_pipeline(
     relocate : bool, optional
         Relocate with NonLinLoc before the CMT, by default True
     model_sfile : Path, optional
-        3-D velocity model SFile for the relocation
+        3-D velocity model SFile for the relocation, needed when relocate is True
     nll_bin : Path, optional
-        Folder with the NonLinLoc Grid2Time and NLLoc binaries
+        Folder with the NonLinLoc Grid2Time and NLLoc binaries, by default
+        found on PATH
     skip_cleanup : bool, optional
         Keep all run files, the Green's function store and travel time grids
     slack_thread_ts : str, optional
@@ -231,6 +227,8 @@ def run_pipeline(
 
         relocated_event_csv = None
         if relocate:
+            if model_sfile is None:
+                raise ValueError("model_sfile is needed to relocate the event")
             start = time.perf_counter()
             relocated_df = relocate_from_nzgmdb(
                 event_row,
@@ -254,10 +252,10 @@ def run_pipeline(
         timer.lap("velocity_grid")
 
         thread.reply(
-            f"{slack.CMT_EMOJI} CMT (BayesISOLA 0.4) started: jackknife baseline, "
+            f"{slack.CMT_EMOJI} CMT started: jackknife baseline, "
             f"then automatic pruning, {threads} threads"
         )
-        selection_df = run_cmt_v04(
+        selection_df = run_event(
             event_row,
             output_dir,
             velocity_model,

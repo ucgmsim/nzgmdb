@@ -398,6 +398,7 @@ def _run_event(
             file_structure.get_cmt_dir(event_dir),
             slack_thread=thread,
             update_seismic_now=True,
+            machine=machine.value,
         )
         timer.lap("launch_cmt")
 
