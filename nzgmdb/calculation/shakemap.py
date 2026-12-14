@@ -22,7 +22,6 @@ import rasterio.windows
 from pyproj import Transformer
 from rasterio.crs import CRS
 
-from nzgmdb.data_processing import merge_flatfiles
 from nzgmdb.management import file_structure
 from nzgmdb.management.data_registry import NZGMDB_DATA
 from oq_wrapper import constants, estimations, wrapper
@@ -670,7 +669,7 @@ def load_observations(event_dir: Path):
         ffp = ffp.with_suffix(".csv")
     if not ffp.exists():
         return pd.DataFrame()
-    df = merge_flatfiles.read_flatfile(ffp)
+    df = pd.read_parquet(ffp) if ffp.suffix == ".parquet" else pd.read_csv(ffp)
     if {"score_X", "score_Y"} <= set(df.columns):
         score = df[["score_X", "score_Y"]].min(axis=1)
         df = df[score.isna() | (score >= 0.5)]
