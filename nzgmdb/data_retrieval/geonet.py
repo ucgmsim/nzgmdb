@@ -17,7 +17,6 @@ from obspy.clients.fdsn import Client as FDSN_Client
 from obspy.core.event import Event, Magnitude, Origin
 from obspy.core.inventory import Inventory, Network, Station
 from obspy.geodetics import kilometers2degrees
-from obspy.taup import TauPyModel
 from pandas.errors import EmptyDataError
 from scipy.interpolate import interp1d
 
@@ -25,6 +24,7 @@ from nzgmdb.data_retrieval import inventory_xml
 from nzgmdb.management import config as cfg
 from nzgmdb.management import custom_errors, file_structure
 from nzgmdb.management.data_registry import NZGMDB_DATA
+from nzgmdb.phase_arrival import theoretical
 from oq_wrapper import constants, estimations, wrapper
 
 # Seconds to wait for a GeoNet quake API response
@@ -385,25 +385,13 @@ def fetch_sta_extraction(
     ds_mean = result_df["Ds595_mean"].values[0]
     ds_std = result_df["Ds595_std_Total"].values[0]
 
-    deg = kilometers2degrees(r_epi)
+    # Estimate the P-wave travel time from the first configured phase that arrives
+    p_travel = theoretical.p_travel_time(
+        preferred_origin.depth / 1000, kilometers2degrees(r_epi)
+    )
 
-    model = TauPyModel(model="iasp91")
-
-    # Esitimate the P-wave travel time
-    # Loop through the priority phase list to find the first available P-wave arrival
-    priority_phase_list = config.get_value("priority_phase_list")
-    p_arrivals = []
-    for phase_list in priority_phase_list:
-        p_arrivals = model.get_travel_times(
-            source_depth_in_km=preferred_origin.depth / 1000,
-            distance_in_degree=deg,
-            phase_list=phase_list,
-        )
-        if p_arrivals:
-            break
-
-    if p_arrivals:
-        ptime_est = preferred_origin.time + p_arrivals[0].time
+    if p_travel is not None:
+        ptime_est = preferred_origin.time + p_travel[0]
 
         # Create the station_extraction_table
         station_extraction_table = pd.DataFrame(
@@ -419,7 +407,7 @@ def fetch_sta_extraction(
                 "z1p0": [z1p0],
                 "ds_mean": [ds_mean],
                 "ds_std": [ds_std],
-                "phase": [p_arrivals[0].name],
+                "phase": [p_travel[1]],
                 "ptime_est": [ptime_est],
             }
         )

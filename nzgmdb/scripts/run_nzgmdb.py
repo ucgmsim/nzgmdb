@@ -6,15 +6,19 @@ from datetime import datetime
 from pathlib import Path
 from typing import Annotated
 
+import pandas as pd
 import typer
+from obspy import UTCDateTime
+from obspy.core.event import Origin
 
 from IM.ims import IM
 from nzgmdb.calculation import aftershocks, distances, fmax, ims, snr
 from nzgmdb.data_processing import merge_flatfiles, process_observed, quality_db
 from nzgmdb.data_retrieval import geonet, sites, tect_domain, waveform_extraction
+from nzgmdb.gmc import estimate as gmc_estimate
 from nzgmdb.management import config as cfg
 from nzgmdb.management import file_structure
-from nzgmdb.phase_arrival import gen_phase_arrival_table
+from nzgmdb.phase_arrival import estimate, gen_phase_arrival_table
 from nzgmdb.scripts import run_gmc, upload_to_dropbox
 from qcore import cli
 
@@ -199,21 +203,6 @@ def make_phase_arrival_table(
             file_okay=False,
         ),
     ],
-    run_phasenet_script_ffp: Annotated[
-        Path,
-        typer.Argument(
-            exists=True,
-            dir_okay=False,
-        ),
-    ],
-    conda_sh: Annotated[
-        Path,
-        typer.Argument(),
-    ],
-    env_activate_command: Annotated[
-        str,
-        typer.Argument(),
-    ],
     n_procs: Annotated[int, typer.Option()] = 1,
     n_batches: Annotated[
         int,
@@ -237,12 +226,6 @@ def make_phase_arrival_table(
     main_dir : Path
         The main directory of the NZGMDB results (Highest level directory).
         Glob is used to find all mseed files recursively.
-    run_phasenet_script_ffp : Path
-        The script full file path to run PhaseNet (located in NZGMDB/phase_arrival).
-    conda_sh : Path
-        Path to activate your mamba conda.sh script.
-    env_activate_command : str
-        The command to activate the environment for running PhaseNet.
     n_procs : int, optional
         Number of processes to use (default is 1).
     n_batches : int, optional
@@ -255,14 +238,168 @@ def make_phase_arrival_table(
     """
     gen_phase_arrival_table.generate_phase_arrival_table(
         main_dir,
-        run_phasenet_script_ffp,
-        conda_sh,
-        env_activate_command,
         n_procs,
         n_batches,
         bypass_records_ffp,
         xml_dir=file_structure.get_stationxml_dir(main_dir),
     )
+
+
+def make_origin(
+    origin_time: str | None,
+    origin_lat: float | None,
+    origin_lon: float | None,
+    origin_depth_km: float | None,
+) -> Origin | None:
+    """
+    Event origin from the estimate command options
+
+    Parameters
+    ----------
+    origin_time : str | None
+        Event origin time (ISO format), None for no origin
+    origin_lat : float | None
+        Event latitude
+    origin_lon : float | None
+        Event longitude
+    origin_depth_km : float | None
+        Event depth in km
+
+    Returns
+    -------
+    Origin | None
+        The origin (depth in m), or None if no origin_time is given
+
+    Raises
+    ------
+    typer.BadParameter
+        If origin_time is given without the location and depth.
+    """
+    if origin_time is None:
+        return None
+    if None in (origin_lat, origin_lon, origin_depth_km):
+        raise typer.BadParameter(
+            "origin_time needs origin_lat, origin_lon and origin_depth_km"
+        )
+    return Origin(
+        time=UTCDateTime(origin_time),
+        latitude=origin_lat,
+        longitude=origin_lon,
+        depth=origin_depth_km * 1000,
+    )
+
+
+@cli.from_docstring(app)
+def estimate_p_wave(
+    mseed_files: Annotated[
+        list[Path],
+        typer.Argument(exists=True, dir_okay=False),
+    ],
+    output_ffp: Annotated[Path, typer.Option(dir_okay=False)] = None,
+    xml_dir: Annotated[Path, typer.Option(exists=True, file_okay=False)] = None,
+    station_extraction_ffp: Annotated[
+        Path, typer.Option(exists=True, dir_okay=False)
+    ] = None,
+    origin_time: Annotated[str, typer.Option()] = None,
+    origin_lat: Annotated[float, typer.Option()] = None,
+    origin_lon: Annotated[float, typer.Option()] = None,
+    origin_depth_km: Annotated[float, typer.Option()] = None,
+):
+    """
+    Pick the P and S waves for a few mseed files, guided by the theoretical P arrival.
+
+    The theoretical P comes from the given origin, else the station extraction table,
+    else the event id in the file name looked up with the FDSN event providers in
+    config.yaml (event_providers). Without one, the first PhaseNet peak is used.
+
+    Parameters
+    ----------
+    mseed_files : list[Path]
+        Mseed files named <evid>_<sta>_<chan>_<loc>.mseed
+    output_ffp : Path, optional
+        CSV to save the picks to, by default None (printed only)
+    xml_dir : Path, optional
+        Directory of saved NET.STA.xml station files, by default None (FDSN is used)
+    station_extraction_ffp : Path, optional
+        Station extraction table with ptime_est per evid and station, by default None
+    origin_time : str, optional
+        Event origin time (ISO format) to use for every record, by default None
+    origin_lat : float, optional
+        Event latitude, needed with origin_time
+    origin_lon : float, optional
+        Event longitude, needed with origin_time
+    origin_depth_km : float, optional
+        Event depth in km, needed with origin_time
+    """
+    origin = make_origin(origin_time, origin_lat, origin_lon, origin_depth_km)
+    picks_df, skipped_df = estimate.estimate_p_wave(
+        mseed_files, origin, xml_dir, station_extraction_ffp
+    )
+    with pd.option_context("display.max_columns", None, "display.width", 200):
+        print(picks_df)
+        if not skipped_df.empty:
+            print(skipped_df)
+    if output_ffp is not None:
+        picks_df.to_csv(output_ffp, index=False)
+
+
+@cli.from_docstring(app)
+def estimate_gmc(
+    mseed_files: Annotated[
+        list[Path],
+        typer.Argument(exists=True, dir_okay=False),
+    ],
+    output_ffp: Annotated[Path, typer.Option(dir_okay=False)] = None,
+    features_ffp: Annotated[Path, typer.Option(dir_okay=False)] = None,
+    xml_dir: Annotated[Path, typer.Option(exists=True, file_okay=False)] = None,
+    station_extraction_ffp: Annotated[
+        Path, typer.Option(exists=True, dir_okay=False)
+    ] = None,
+    origin_time: Annotated[str, typer.Option()] = None,
+    origin_lat: Annotated[float, typer.Option()] = None,
+    origin_lon: Annotated[float, typer.Option()] = None,
+    origin_depth_km: Annotated[float, typer.Option()] = None,
+):
+    """
+    GMC quality score, Fmin and multi-earthquake probability for a few mseed files.
+
+    The P and S picks are made as in estimate-p-wave (guided by the theoretical P from
+    the given origin, the station extraction table or the FDSN event providers), then
+    the GMC features and model run as in a full run.
+
+    Parameters
+    ----------
+    mseed_files : list[Path]
+        Mseed files named <evid>_<sta>_<chan>_<loc>.mseed
+    output_ffp : Path, optional
+        CSV to save the scores to, by default None (printed only)
+    features_ffp : Path, optional
+        CSV to save the GMC features to, by default None (not saved)
+    xml_dir : Path, optional
+        Directory of saved NET.STA.xml station files, by default None (FDSN is used)
+    station_extraction_ffp : Path, optional
+        Station extraction table with ptime_est per evid and station, by default None
+    origin_time : str, optional
+        Event origin time (ISO format) to use for every record, by default None
+    origin_lat : float, optional
+        Event latitude, needed with origin_time
+    origin_lon : float, optional
+        Event longitude, needed with origin_time
+    origin_depth_km : float, optional
+        Event depth in km, needed with origin_time
+    """
+    origin = make_origin(origin_time, origin_lat, origin_lon, origin_depth_km)
+    results_df, features_df, skipped_df = gmc_estimate.estimate_gmc(
+        mseed_files, origin, xml_dir, station_extraction_ffp
+    )
+    with pd.option_context("display.max_columns", None, "display.width", 200):
+        print(results_df)
+        if not skipped_df.empty:
+            print(skipped_df)
+    if output_ffp is not None:
+        results_df.to_csv(output_ffp, index=False)
+    if features_ffp is not None:
+        features_df.to_csv(features_ffp, index_label="record_id")
 
 
 @cli.from_docstring(app)
@@ -758,29 +895,6 @@ def run_full_nzgmdb(
             file_okay=False,
         ),
     ],
-    gm_classifier_dir: Annotated[
-        Path,
-        typer.Argument(),
-    ],
-    conda_sh: Annotated[
-        Path,
-        typer.Argument(),
-    ],
-    gmc_activate: Annotated[
-        str,
-        typer.Argument(),
-    ],
-    gmc_predict_activate: Annotated[
-        str,
-        typer.Argument(),
-    ],
-    ko_matrix_path: Annotated[
-        Path,
-        typer.Argument(
-            exists=True,
-            file_okay=False,
-        ),
-    ],
     n_procs: Annotated[int, typer.Option()] = 1,
     checkpoint: Annotated[
         bool,
@@ -890,16 +1004,6 @@ def run_full_nzgmdb(
         The end date to filter the earthquake data.
     nzcvm_data_ffp : Path
         The full file path to the nzcvm_data repository that stores the basin information.
-    gm_classifier_dir : Path
-        Directory for gm_classifier.
-    conda_sh : Path
-        Path to activate your mamba conda.sh script.
-    gmc_activate : str
-        Command to activate gmc environment for extracting features.
-    gmc_predict_activate : str
-        Command to activate gmc_predict environment to run the predictions.
-    ko_matrix_path : Path
-        Path to the ko matrix directory
     n_procs : int, optional
         The number of processes to use (default is 1).
     checkpoint : bool, optional
@@ -1037,9 +1141,6 @@ def run_full_nzgmdb(
         ).exists()
     ):
         print("Generating phase arrival table")
-        run_phasenet_script_ffp = (
-            Path(__file__).parent.parent / "phase_arrival/run_phasenet.py"
-        )
         phase_n_procs = (
             n_procs
             if machine is None
@@ -1047,9 +1148,6 @@ def run_full_nzgmdb(
         )
         gen_phase_arrival_table.generate_phase_arrival_table(
             main_dir,
-            run_phasenet_script_ffp,
-            conda_sh,
-            gmc_activate,
             phase_n_procs,
             phase_arrival_n_batches,
             bypass_records_ffp,
@@ -1112,11 +1210,6 @@ def run_full_nzgmdb(
         )
         run_gmc.run_gmc_processing(
             main_dir,
-            gm_classifier_dir,
-            ko_matrix_path,
-            conda_sh,
-            gmc_activate,
-            gmc_predict_activate,
             gmc_n_procs,
             gmc_n_batches,
             bypass_records_ffp=bypass_records_ffp,

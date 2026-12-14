@@ -102,7 +102,13 @@ cmt_1d/
 
 For real-time events the Slack completion message adds a timing line, e.g. `Timing: total 7m32s (relocation 1m43s, run_cmt 5m49s); slowest stages: plots 20%, greens_functions 17%`. On 2026p889813 the whole pipeline took about 7.5 minutes on Hypocentre with 16 threads.
 
-The NZGMDB part of the real-time run (`real_time_eq_runs.py run-event`, up to the CMT launch) writes its own timings to `<event_dir>/nzgmdb_timings.csv`.
+The NZGMDB part of the real-time run (`real_time_eq_runs.py run-event`, up to the CMT launch) writes its own timings to `<event_dir>/nzgmdb_timings.csv`, one row per pipeline step. With `--profile` (the default) it also writes a cProfile dump of the main process to `<event_dir>/nzgmdb_profile.prof`. Steps that run in worker pools show up there only as waiting time, so use `nzgmdb_timings.csv` to see which step is slow.
+
+View any profile with:
+
+```bash
+snakeviz <path>/profile.prof
+```
 
 ## Cleanup
 

@@ -24,6 +24,9 @@ Homepage = "https://github.com/ucgmsim/nzgmdb"
 where = ["."]
 include = ["nzgmdb*"]
 
+[tool.setuptools.package-data]
+"nzgmdb.phase_arrival" = ["*.npz"]
+
 [tool.ruff.lint]
 # Pin the base rule set so newer ruff versions (which widen the defaults) don't change CI results
 select = ["E4", "E7", "E9", "F"]

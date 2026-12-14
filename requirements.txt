@@ -21,7 +21,7 @@ oq-wrapper==2026.10.1
 qcore-utils==2026.8.2
 source-modelling==2026.11.4
 openquake.engine==3.24.1
-im-calculation==2026.11.3
+im-calculation==2026.12.1
 # Held below 2026.7.1 because 2026.7.1+ fails the NZCVM threshold nz check for every station (ucgmsim/velocity_modelling#60)
 velocity-modelling==2026.4.1
 cmt-solutions==2026.11.3
