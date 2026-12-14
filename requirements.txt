@@ -1,6 +1,7 @@
 typer==0.29.3
 pandas==2.3.3
 numpy==2.4.6
+# Held below 2.5: np.linalg.eig returns complex values from 2.5, which breaks BayesISOLA (ucgmsim/cmt_solutions#29)
 obspy==1.5.2
 mseedlib==0.0.10
 # Held below 1.17 because hik/puy_focmec.npy hold RBFInterpolators pickled with an older scipy (unloadable from 1.17)
