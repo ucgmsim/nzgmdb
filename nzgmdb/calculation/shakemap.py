@@ -19,6 +19,8 @@ import numpy as np
 import pandas as pd
 import rasterio
 import rasterio.windows
+from pyproj import Transformer
+from rasterio.crs import CRS
 
 from nzgmdb.management import file_structure
 from nzgmdb.management.data_registry import NZGMDB_DATA
@@ -28,7 +30,8 @@ from qcore import grid, src_site_dist
 SHAKEMAP_DIR = "shakemap"
 INFO_FILENAME = "info.json"
 METHOD_VERSION = "1.0"
-VS30_RASTER = "combined_mvn_wgs84.tif"
+# NZCVM Vs30 map ("Vs30 Map v1.0 (2026)"), as the site table uses for stations without a Vs30
+VS30_RASTER = "nzcvm_v1.tif"
 
 PSA_PERIODS = [0.1, 0.3, 0.5, 1.0, 3.0]
 # Cells per side are kept at or under this, the spacing grows with the extent instead
@@ -227,7 +230,8 @@ def sample_vs30(lats: np.ndarray, lons: np.ndarray, raster_ffp: Path | None = No
     lats, lons : np.ndarray
         Grid axes, degrees
     raster_ffp : Path, optional
-        Vs30 GeoTIFF in WGS84, by default the NZGMDB data's Foster et al. (2019) map
+        Vs30 GeoTIFF (band 1, any CRS), by default the NZGMDB data's NZCVM Vs30 map,
+        the one the site table fills missing station Vs30 from
 
     Returns
     -------
@@ -237,14 +241,20 @@ def sample_vs30(lats: np.ndarray, lons: np.ndarray, raster_ffp: Path | None = No
     if raster_ffp is None:
         NZGMDB_DATA.fetch(VS30_RASTER)
         raster_ffp = Path(NZGMDB_DATA.abspath) / VS30_RASTER
+    lon_2d, lat_2d = np.meshgrid(lons, lats)
     with rasterio.open(raster_ffp) as ds:
-        # One cell of padding, so points on the window edge are inside it
+        if ds.crs is not None and ds.crs != CRS.from_epsg(4326):
+            transformer = Transformer.from_crs("EPSG:4326", ds.crs, always_xy=True)
+            x, y = transformer.transform(lon_2d, lat_2d)
+        else:
+            x, y = lon_2d, lat_2d
+        # Only the part of the raster under the grid, one cell of padding
         pad_x, pad_y = abs(ds.res[0]), abs(ds.res[1])
         window = rasterio.windows.from_bounds(
-            lons.min() - pad_x,
-            lats.min() - pad_y,
-            lons.max() + pad_x,
-            lats.max() + pad_y,
+            x.min() - pad_x,
+            y.min() - pad_y,
+            x.max() + pad_x,
+            y.max() + pad_y,
             ds.transform,
         )
         window = window.round_offsets(op="floor").round_lengths(op="ceil")
@@ -253,22 +263,17 @@ def sample_vs30(lats: np.ndarray, lons: np.ndarray, raster_ffp: Path | None = No
             window=window,
             boundless=True,
             fill_value=ds.nodata if ds.nodata is not None else np.nan,
-        )
-        data = data.astype(float)
+        ).astype(float)
         if ds.nodata is not None:
             data[data == ds.nodata] = np.nan
         transform = ds.window_transform(window)
-    inverse = ~transform
-    cols, rows = inverse * (
-        lons[None, :].repeat(len(lats), 0),
-        lats[:, None].repeat(len(lons), 1),
-    )
+    cols, rows = ~transform * (x, y)
     rows = np.floor(rows).astype(int)
     cols = np.floor(cols).astype(int)
     inside = (rows >= 0) & (rows < data.shape[0]) & (cols >= 0) & (cols < data.shape[1])
     vs30 = np.full(rows.shape, np.nan)
     vs30[inside] = data[rows[inside], cols[inside]]
-    vs30[vs30 <= 0] = np.nan
+    vs30[~np.isfinite(vs30) | (vs30 <= 0)] = np.nan
     return vs30
 
 
@@ -776,7 +781,7 @@ def generate_shakemap(
     cmt_solution_ffp : Path, optional
         CMT solution to take the magnitude and centroid from
     vs30_ffp : Path, optional
-        Vs30 GeoTIFF, by default the NZGMDB data's Foster et al. (2019) map
+        Vs30 GeoTIFF, by default the NZGMDB data's NZCVM Vs30 map
 
     Returns
     -------
@@ -903,6 +908,7 @@ def generate_shakemap(
         "gmm": str(GMM_LOGIC_TREE),
         "gmice": "WGRW12",
         "spatial_correlation": "JB09",
+        "vs30_map": Path(vs30_ffp).name if vs30_ffp is not None else VS30_RASTER,
         "grid": {
             "spacing_km": round(spacing_km, 3),
             "half_width_km": grid_extent_km(source.mag),

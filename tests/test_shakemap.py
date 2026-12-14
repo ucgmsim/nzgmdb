@@ -253,3 +253,34 @@ def test_generate_shakemap(tmp_path: Path):
     info_2 = json.loads((out_2 / "info.json").read_text())
     assert out_2.name == "v2"
     assert info_2["source"]["mag"] == 4.6 and info_2["source"]["from_cmt"]
+
+
+def test_sample_vs30_projected_raster(tmp_path: Path):
+    """A raster in NZTM (like the NZCVM map) is sampled at the right place."""
+    from pyproj import Transformer
+
+    x0, y0 = Transformer.from_crs("EPSG:4326", "EPSG:2193", always_xy=True).transform(
+        172.0, -43.0
+    )
+    data = np.full((100, 100), 250.0, dtype="float32")
+    data[:, :50] = 600.0
+    ffp = tmp_path / "nztm.tif"
+    with rasterio.open(
+        ffp,
+        "w",
+        driver="GTiff",
+        height=100,
+        width=100,
+        count=1,
+        dtype="float32",
+        crs="EPSG:2193",
+        transform=from_origin(x0 - 5000, y0 + 5000, 100, 100),
+        nodata=-32767,
+    ) as ds:
+        ds.write(data, 1)
+    # 2 km west and east of the centre, and 50 km away (outside)
+    vs30 = shakemap.sample_vs30(
+        np.array([-43.0]), np.array([172.0 - 2 / 81.3, 172.0 + 2 / 81.3, 172.6]), ffp
+    )
+    np.testing.assert_allclose(vs30[0, :2], [600.0, 250.0])
+    assert np.isnan(vs30[0, 2])
