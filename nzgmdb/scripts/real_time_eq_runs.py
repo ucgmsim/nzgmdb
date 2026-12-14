@@ -20,6 +20,7 @@ from nzgmdb.management.background import launch_cmt_background
 from nzgmdb.management.seismic_now import SEISMIC_NOW_URL, format_response_error
 from nzgmdb.management.timing import StepTimer, profile_to, safe_write_timings
 from nzgmdb.scripts import run_gmc, run_nzgmdb
+from nzgmdb.scripts.generate_shakemap import run_shakemap_step
 from qcore import cli
 
 app = typer.Typer(pretty_exceptions_enable=False)
@@ -445,6 +446,9 @@ def _run_event(
                 f"Added to SeismicNow (basic processing): {slack.format_event_line(event_info['mag'], event_info['lat'], event_info['lon'], event_info['depth'], event_info['quality'])}"
             )
             thread.set_status(slack.STATUS_BASIC, summary)
+            # First NZ ShakeMap version from the basic processing (SeismicNow reads it from the event folder)
+            run_shakemap_step(event_dir, "basic", thread)
+            timer.lap("shakemap_basic")
 
         else:
             print(f"Failed to add event. Status code: {response.status_code}")
@@ -594,6 +598,10 @@ def _run_event(
             thread.reply(f"Completed final processing: {event_line}")
             thread.set_status(slack.STATUS_FINAL, summary)
             timer.lap("seismic_now_update")
+
+            # NZ ShakeMap version from the final (quality filtered) records
+            run_shakemap_step(event_dir, "final", thread)
+            timer.lap("shakemap_final")
 
             # Event is finalised and confirmed in SeismicNow - launch the
             # multi-run 1-D CMT pipeline now, as a detached background process.

@@ -45,6 +45,7 @@ from nzgmdb.management.timing import (
     format_duration,
     safe_write_timings,
 )
+from nzgmdb.scripts.generate_shakemap import run_shakemap_step
 from qcore import cli
 
 app = typer.Typer(pretty_exceptions_enable=False)
@@ -912,6 +913,13 @@ def run_cmt_pipeline(
     # Only reached on success, once cmt_selection.csv is final
     if update_seismic_now:
         seismic_now.update_event_cmt(event_id, thread)
+        # NZ ShakeMap version with the CMT magnitude and centroid
+        run_shakemap_step(
+            output_dir.parent,
+            "cmt",
+            thread,
+            cmt_solution_ffp=output_dir / CMT_SOLUTION_FILENAME,
+        )
 
     return select_best_run(records)
 
