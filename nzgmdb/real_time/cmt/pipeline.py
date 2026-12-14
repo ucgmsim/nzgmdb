@@ -34,6 +34,7 @@ from nzgmdb.management.timing import StepTimer, format_duration, safe_write_timi
 from nzgmdb.real_time import seismic_now, slack
 from nzgmdb.real_time.cmt.cleanup import cleanup_cmt_run, cleanup_gf_store
 from nzgmdb.real_time.cmt.launch import CMT_FAILED_STEP_MARKER
+from nzgmdb.real_time.shakemap import run_shakemap_step
 
 logger = logging.getLogger(__name__)
 
@@ -868,5 +869,12 @@ def run_pipeline(
     # Only reached on success, once cmt_selection.csv is final
     if update_seismic_now:
         seismic_now.update_event_cmt(event_id, thread)
+        # NZ ShakeMap version with the CMT magnitude and centroid (output_dir is the event's cmt_1d)
+        run_shakemap_step(
+            output_dir.parent,
+            "cmt",
+            thread,
+            cmt_solution_ffp=output_dir / file_structure.CMTFileNames.CMT_SOLUTION,
+        )
 
     return select_best_run(records)

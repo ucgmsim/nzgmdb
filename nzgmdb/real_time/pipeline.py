@@ -19,6 +19,7 @@ from nzgmdb.management import custom_errors, file_structure
 from nzgmdb.management.timing import StepTimer, profile_to, safe_write_timings
 from nzgmdb.real_time import seismic_now, slack
 from nzgmdb.real_time.cmt.launch import launch_cmt_background
+from nzgmdb.real_time.shakemap import run_shakemap_step
 from nzgmdb.scripts import run_gmc, run_nzgmdb
 
 logger = logging.getLogger(__name__)
@@ -325,6 +326,10 @@ def _run_event(
             return False
         timer.lap("seismic_now_add")
 
+        # First NZ ShakeMap version, SeismicNow reads it from the event folder
+        run_shakemap_step(event_dir, "basic", thread)
+        timer.lap("shakemap_basic")
+
     # Continue the rest of the pipeline
     phase_n_procs = config.get_n_procs(machine, cfg.WorkflowStep.PHASE_TABLE)
     run_nzgmdb.make_phase_arrival_table(event_dir, phase_n_procs)
@@ -400,6 +405,10 @@ def _run_event(
             update_seismic_now=True,
         )
         timer.lap("launch_cmt")
+
+        # NZ ShakeMap version from the final (quality filtered) records
+        run_shakemap_step(event_dir, "final", thread)
+        timer.lap("shakemap_final")
 
     return True
 

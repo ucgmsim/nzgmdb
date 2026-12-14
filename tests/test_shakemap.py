@@ -331,3 +331,31 @@ def test_sample_vs30_projected_raster(tmp_path: Path):
     )
     np.testing.assert_allclose(vs30[0, :2], [600.0, 250.0])
     assert np.isnan(vs30[0, 2])
+
+
+class FakeThread:
+    """Collects the Slack replies."""
+
+    def __init__(self):
+        self.replies = []
+
+    def reply(self, message: str) -> None:
+        """Keep the reply."""
+        self.replies.append(message)
+
+
+def test_run_shakemap_step(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    """The pipeline step replies in the thread and never raises."""
+    from nzgmdb.real_time import shakemap as shakemap_step
+
+    thread = FakeThread()
+    # No flatfiles: the failure is a reply, not an exception
+    assert not shakemap_step.run_shakemap_step(tmp_path, "basic", thread)
+    assert "NZ ShakeMap (basic) failed" in thread.replies[-1]
+
+    monkeypatch.setattr(
+        shakemap.__name__ + ".generate_shakemap",
+        lambda event_dir, stage, cmt_solution_ffp=None: event_dir / "shakemap" / "v1",
+    )
+    assert shakemap_step.run_shakemap_step(tmp_path, "final", thread)
+    assert thread.replies[-1].startswith("🗺️ NZ ShakeMap v1 (final)")
