@@ -9,8 +9,8 @@ import pytest
 import rasterio
 from rasterio.transform import from_origin
 
-from nzgmdb.calculation import shakemap
 from nzgmdb.management import file_structure
+from nzgmdb.real_time.shakemap import core, event, model, pipeline, source
 from qcore import grid
 
 EV_LAT, EV_LON, EV_DEPTH = -43.0, 172.0, 8.0
@@ -48,7 +48,7 @@ def make_source(mag: float = 5.0):
         np.array([EV_LAT, EV_LON]), 90.0, 180.0, ztor, ztor + width, length, 0.0001
     )
     corners = np.asarray(corners, dtype=float)[None]
-    return shakemap.Source(
+    return source.Source(
         mag=mag,
         hyp_lat=EV_LAT,
         hyp_lon=EV_LON,
@@ -131,7 +131,7 @@ def test_source_from_geometry_table(tmp_path: Path):
         flatfile_dir / file_structure.FlatfileNames.EARTHQUAKE_SOURCE_GEOMETRY,
         index=False,
     )
-    source = shakemap.source_from_flatfile(tmp_path)
+    source = event.source_from_flatfile(tmp_path)
     assert source.corners.shape == (2, 4, 3)
     np.testing.assert_allclose(source.corners[0], make_source().corners[0])
     assert source.length == pytest.approx(10.0)
@@ -145,23 +145,23 @@ def test_source_from_geometry_table(tmp_path: Path):
     pd.DataFrame([legacy]).to_csv(
         flatfile_dir / file_structure.FlatfileNames.EARTHQUAKE_SOURCE_TABLE, index=False
     )
-    source = shakemap.source_from_flatfile(tmp_path)
+    source = event.source_from_flatfile(tmp_path)
     np.testing.assert_allclose(source.corners, make_source().corners)
 
 
 def test_make_grid_extent_and_spacing():
-    lats, lons, spacing = shakemap.make_grid(EV_LAT, EV_LON, 3.5)
-    assert len(lats) == len(lons) <= shakemap.MAX_CELLS_PER_SIDE
-    assert spacing >= shakemap.MIN_SPACING_KM
+    lats, lons, spacing = model.make_grid(EV_LAT, EV_LON, 3.5)
+    assert len(lats) == len(lons) <= model.MAX_CELLS_PER_SIDE
+    assert spacing >= model.MIN_SPACING_KM
     # 60 km either side at M3.5, capped at 300 km for large events
     assert (lats[-1] - lats[0]) * 111.19 == pytest.approx(120, rel=0.01)
-    assert shakemap.grid_extent_km(8.0) == 300
+    assert model.grid_extent_km(8.0) == 300
     assert lats[0] < lats[-1] and lons[0] < lons[-1]
 
 
 def test_sample_vs30_land_and_sea(tmp_path: Path):
     tif = write_vs30_tif(tmp_path / "vs30.tif", value=300.0, sea_west_of=171.0)
-    vs30 = shakemap.sample_vs30(np.array([-43.0, -42.5]), np.array([170.5, 172.0]), tif)
+    vs30 = model.sample_vs30(np.array([-43.0, -42.5]), np.array([170.5, 172.0]), tif)
     assert vs30.shape == (2, 2)
     assert np.isnan(vs30[:, 0]).all()
     np.testing.assert_allclose(vs30[:, 1], 300.0)
@@ -170,7 +170,7 @@ def test_sample_vs30_land_and_sea(tmp_path: Path):
 def test_fault_distances():
     source = make_source()
     # Above the plane and 20 km north of it
-    dist = shakemap.fault_distances(
+    dist = model.fault_distances(
         source, np.array([EV_LAT, EV_LAT + 20 / 111.19]), np.array([EV_LON, EV_LON])
     )
     assert dist.loc[0, "rjb"] == pytest.approx(0, abs=0.6)
@@ -180,7 +180,7 @@ def test_fault_distances():
 
 def test_condition_without_observations_is_the_prior():
     pred = pd.DataFrame({"mean": [0.0, 1.0], "tau": [0.3, 0.3], "phi": [0.4, 0.4]})
-    result = shakemap.condition(
+    result = model.condition(
         pred,
         np.array([0.0, 0.0]),
         np.array([0.0, 1.0]),
@@ -208,7 +208,7 @@ def test_condition_recovers_observations():
     grid_lon = np.array([obs_lon[10], obs_lon[3], 172.5])
     grid_pred = pd.DataFrame({"mean": 0.0, "tau": 0.35, "phi": 0.5}, index=range(3))
 
-    result = shakemap.condition(
+    result = model.condition(
         grid_pred, grid_lat, grid_lon, obs_pred, obs_ln, obs_lat, obs_lon, 10.0
     )
     assert result.n_obs == 21
@@ -224,7 +224,7 @@ def test_condition_recovers_observations():
 def test_condition_drops_outliers():
     obs_pred = pd.DataFrame({"mean": [0.0, 0.0], "tau": 0.3, "phi": 0.4})
     grid_pred = pd.DataFrame({"mean": [0.0], "tau": [0.3], "phi": [0.4]})
-    result = shakemap.condition(
+    result = model.condition(
         grid_pred,
         np.array([-43.0]),
         np.array([172.0]),
@@ -238,15 +238,15 @@ def test_condition_drops_outliers():
 
 
 def test_mmi_from_pgv():
-    mmi, slope = shakemap.mmi_from_pgv(np.log([1.0, 10.0, 1e5]))
+    mmi, slope = model.mmi_from_pgv(np.log([1.0, 10.0, 1e5]))
     np.testing.assert_allclose(mmi, [3.78, 2.89 + 3.16, 10.0])
     assert slope[1] == pytest.approx(3.16 / np.log(10))
 
 
 def test_file_names():
-    assert shakemap.file_name("pSA", 1) == "psa1p0"
-    assert shakemap.file_name("pSA", 0.3) == "psa0p3"
-    assert shakemap.file_name("MMI") == "mmi"
+    assert core.file_name("pSA_1.0") == "psa1p0"
+    assert core.file_name("pSA_0.3") == "psa0p3"
+    assert core.file_name("MMI") == "mmi"
 
 
 def test_generate_shakemap(tmp_path: Path):
@@ -260,13 +260,13 @@ def test_generate_shakemap(tmp_path: Path):
             "Z1.0": [200.0, 200.0, 300.0, np.nan],
             "PGA": [0.05, 0.07, 0.02, 0.01],
             "PGV": [3.0, 3.5, 1.0, 0.8],
-            **{f"pSA_{p}": [0.05, 0.06, 0.02, 0.01] for p in shakemap.PSA_PERIODS},
+            **{f"pSA_{p}": [0.05, 0.06, 0.02, 0.01] for p in core.PSA_PERIODS},
         }
     )
     event_dir = tmp_path / "2026p000001"
     write_event(event_dir, stations)
 
-    out = shakemap.generate_shakemap(event_dir, "basic", vs30_ffp=tif)
+    out = event.generate_shakemap(event_dir, "basic", vs30_ffp=tif)
     assert out == event_dir / "shakemap" / "v1"
     info = json.loads((out / "info.json").read_text())
     assert info["version"] == 1 and info["stage"] == "basic"
@@ -294,7 +294,7 @@ def test_generate_shakemap(tmp_path: Path):
     pd.DataFrame(
         [{"Mw": 4.6, "Latitude": EV_LAT + 0.01, "Longitude": EV_LON, "CD": 9.0}]
     ).to_csv(cmt_ffp, index=False)
-    out_2 = shakemap.generate_shakemap(
+    out_2 = event.generate_shakemap(
         event_dir, "cmt", cmt_solution_ffp=cmt_ffp, vs30_ffp=tif
     )
     info_2 = json.loads((out_2 / "info.json").read_text())
@@ -326,7 +326,7 @@ def test_sample_vs30_projected_raster(tmp_path: Path):
     ) as ds:
         ds.write(data, 1)
     # 2 km west and east of the centre, and 50 km away (outside)
-    vs30 = shakemap.sample_vs30(
+    vs30 = model.sample_vs30(
         np.array([-43.0]), np.array([172.0 - 2 / 81.3, 172.0 + 2 / 81.3, 172.6]), ffp
     )
     np.testing.assert_allclose(vs30[0, :2], [600.0, 250.0])
@@ -346,16 +346,64 @@ class FakeThread:
 
 def test_run_shakemap_step(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     """The pipeline step replies in the thread and never raises."""
-    from nzgmdb.real_time import shakemap as shakemap_step
-
     thread = FakeThread()
     # No flatfiles: the failure is a reply, not an exception
-    assert not shakemap_step.run_shakemap_step(tmp_path, "basic", thread)
+    assert not pipeline.run_shakemap_step(tmp_path, "basic", thread)
     assert "NZ ShakeMap (basic) failed" in thread.replies[-1]
 
     monkeypatch.setattr(
-        shakemap.__name__ + ".generate_shakemap",
+        pipeline.__name__ + ".generate_shakemap",
         lambda event_dir, stage, cmt_solution_ffp=None: event_dir / "shakemap" / "v1",
     )
-    assert shakemap_step.run_shakemap_step(tmp_path, "final", thread)
+    assert pipeline.run_shakemap_step(tmp_path, "final", thread)
     assert thread.replies[-1].startswith("🗺️ NZ ShakeMap v1 (final)")
+
+
+def test_source_from_hypocentre():
+    """A point event gets a Wells & Coppersmith sized plane centred on it, below the surface."""
+    src = source.Source.from_hypocentre(-43.0, 172.0, 3.0, 6.0, strike=45, dip=60)
+    assert src.corners.shape == (1, 4, 3)
+    assert src.length == pytest.approx(10 ** (-2.44 + 0.59 * 6))
+    assert src.ztor == 0.0
+    assert src.corners[..., 2].min() == pytest.approx(0.0)
+    # The plane's surface projection is centred on the epicentre
+    np.testing.assert_allclose(
+        src.corners[0, :, :2].mean(axis=0), [-43.0, 172.0], atol=0.01
+    )
+
+
+def test_make_shakemap_from_a_table(tmp_path: Path):
+    """Any rupture and station table (IMs in g / cm/s, Vs30 from the map if missing) works."""
+    tif = write_vs30_tif(tmp_path / "vs30.tif", value=350.0)
+    src = source.Source.from_hypocentre(EV_LAT, EV_LON, EV_DEPTH, 5.0)
+    stations = pd.DataFrame(
+        {
+            "lat": [-43.1, -42.8, -43.3],
+            "lon": [172.1, 172.3, 171.8],
+            "PGA": [0.06, 0.02, 0.01],
+            "PGV": [3.2, 1.0, 0.8],
+        }
+    )
+    sm = core.make_shakemap(src, stations, ims=["PGA", "PGV"], vs30_ffp=tif)
+    assert set(sm.fields) == {"PGA", "PGV", "MMI"}
+    assert sm.fields["PGA"].n_obs == 3
+    assert sm.fields["PGA"].mean.shape == (len(sm.lats), len(sm.lons))
+    assert sm.info["n_stations"] == 3
+
+    df = sm.to_dataframe()
+    assert {"lat", "lon", "PGA", "PGA_std", "MMI"} <= set(df.columns)
+    # Near the first station the map is close to its record
+    near = df.iloc[((df.lat + 43.1) ** 2 + (df.lon - 172.1) ** 2).argmin()]
+    assert near["PGA"] == pytest.approx(0.06, rel=0.25)
+
+    out = sm.write(tmp_path / "out", event_id="test")
+    assert json.loads((out / "info.json").read_text())["event_id"] == "test"
+    assert (out / "coverage_pga.covjson").exists()
+    assert (out / "uncertainty_mmi.covjson").exists()
+
+    # Without stations it is the GMM prediction, and MMI needs PGV
+    prior = core.make_shakemap(src, ims=["pSA_1.0"], vs30_ffp=tif)
+    assert set(prior.fields) == {"pSA_1.0"}
+    assert prior.fields["pSA_1.0"].n_obs == 0
+    with pytest.raises(ValueError, match="Unknown IM"):
+        core.make_shakemap(src, ims=["SA1"], vs30_ffp=tif)

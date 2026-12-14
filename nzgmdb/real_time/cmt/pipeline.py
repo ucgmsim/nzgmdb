@@ -34,7 +34,7 @@ from nzgmdb.management.timing import StepTimer, format_duration, safe_write_timi
 from nzgmdb.real_time import seismic_now, slack
 from nzgmdb.real_time.cmt.cleanup import cleanup_cmt_run, cleanup_gf_store
 from nzgmdb.real_time.cmt.launch import CMT_FAILED_STEP_MARKER
-from nzgmdb.real_time.shakemap import run_shakemap_step
+from nzgmdb.real_time.shakemap.pipeline import run_shakemap_step
 
 logger = logging.getLogger(__name__)
 

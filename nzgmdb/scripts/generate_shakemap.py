@@ -6,7 +6,7 @@ from typing import Annotated
 import typer
 
 from nzgmdb.management import file_structure
-from nzgmdb.real_time.shakemap import run_shakemap_step
+from nzgmdb.real_time.shakemap.pipeline import run_shakemap_step
 from qcore import cli
 
 app = typer.Typer(pretty_exceptions_enable=False)

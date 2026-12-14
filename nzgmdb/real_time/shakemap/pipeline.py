@@ -4,8 +4,8 @@ import logging
 import time
 from pathlib import Path
 
-from nzgmdb.calculation import shakemap
 from nzgmdb.real_time import slack
+from nzgmdb.real_time.shakemap.event import generate_shakemap
 
 logger = logging.getLogger(__name__)
 
@@ -37,9 +37,7 @@ def run_shakemap_step(
     """
     start = time.monotonic()
     try:
-        out_dir = shakemap.generate_shakemap(
-            event_dir, stage, cmt_solution_ffp=cmt_solution_ffp
-        )
+        out_dir = generate_shakemap(event_dir, stage, cmt_solution_ffp=cmt_solution_ffp)
     except Exception as exc:  # noqa: BLE001
         logger.exception("%s NZ ShakeMap failed for %s", stage, event_dir.name)
         if thread is not None:

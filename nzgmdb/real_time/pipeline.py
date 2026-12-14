@@ -19,7 +19,7 @@ from nzgmdb.management import custom_errors, file_structure
 from nzgmdb.management.timing import StepTimer, profile_to, safe_write_timings
 from nzgmdb.real_time import seismic_now, slack
 from nzgmdb.real_time.cmt.launch import launch_cmt_background
-from nzgmdb.real_time.shakemap import run_shakemap_step
+from nzgmdb.real_time.shakemap.pipeline import run_shakemap_step
 from nzgmdb.scripts import run_gmc, run_nzgmdb
 
 logger = logging.getLogger(__name__)
