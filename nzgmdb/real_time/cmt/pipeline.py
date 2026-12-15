@@ -35,6 +35,7 @@ from nzgmdb.real_time.cmt.cleanup import (
     find_cmt_run_dirs,
 )
 from nzgmdb.real_time.cmt.launch import CMT_FAILED_STEP_MARKER
+from nzgmdb.real_time.shakemap.pipeline import run_shakemap_step
 
 logger = logging.getLogger(__name__)
 
@@ -309,4 +310,12 @@ def run_pipeline(
 
     if update_seismic_now:
         seismic_now.update_event_cmt(event_id, thread)
+        # NZ ShakeMap version with the CMT magnitude and centroid
+        run_shakemap_step(
+            event_dir,
+            "cmt",
+            thread,
+            cmt_solution_ffp=output_dir / file_structure.CMTFileNames.CMT_SOLUTION,
+        )
+
     return selection_df
