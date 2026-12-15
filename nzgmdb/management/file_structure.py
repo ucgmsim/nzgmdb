@@ -90,10 +90,10 @@ class CMTFileNames(StrEnum):
     """
 
     EVENT_CSV = "event.csv"
-    STATION_VR = "station_vr.csv"
     CMT_SELECTION = "cmt_selection.csv"
     CMT_SOLUTION = "cmt_solution.csv"
     TIMINGS = "timings.csv"
+    PROFILE = "cmt_profile.prof"
     RUN_LOG = "cmt_run.log"
     PIPELINE_LOG = "cmt_1d_run.log"
     GF_STORE = "gf_store"
