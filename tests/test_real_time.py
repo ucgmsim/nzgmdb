@@ -204,23 +204,3 @@ def test_safe_write_timings_missing_dir(tmp_path: Path):
         pd.DataFrame({"step": ["a"]}), tmp_path / "removed" / "timings.csv"
     )
     assert not (tmp_path / "removed").exists()
-
-
-def test_format_cmt_timing():
-    """The CMT timing summary reports time to the solutions and the slowest stages."""
-    timings_df = pd.DataFrame(
-        [
-            ("pipeline", "run_all_stations", 60.0),
-            ("pipeline", "selection", 1.0),
-            ("pipeline", "figures", 30.0),
-            ("pipeline", "total", 91.0),
-            ("all_stations", "green", 40.0),
-            ("all_stations", "inversion", 20.0),
-            ("all_stations", "total", 60.0),
-        ],
-        columns=["run", "stage", "seconds"],
-    )
-    message = slack.format_cmt_timing(timings_df)
-    assert "all solutions 1m01s" in message
-    assert "total with figures 1m31s" in message
-    assert "green 67%" in message

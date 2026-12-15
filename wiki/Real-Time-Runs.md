@@ -80,6 +80,8 @@ export SLACK_BOT_TOKEN=<bot token>
 export SLACK_CHANNEL=<channel id>
 ```
 
+The Auto CMT relocation also needs `RELOCATION_SFILE` (and `NLL_BIN` unless NonLinLoc is on `PATH`), see [Auto CMT](https://github.com/ucgmsim/nzgmdb/wiki/Auto-CMT).
+
 Each event gets one parent message showing its status and summary, with timestamped replies in its thread for each stage, failure or SeismicNow change. Slack errors are logged and never stop the pipeline. A crash in `run-event` is reported in the thread before it is raised.
 
 ---
@@ -120,7 +122,7 @@ The real-time code is in the `nzgmdb/real_time/` package. The scripts in `nzgmdb
 | `real_time/pipeline.py` | `run_event` (basic and full passes) and `poll` |
 | `real_time/seismic_now.py` | Every SeismicNow request and the magnitude threshold |
 | `real_time/slack.py` | Slack API calls and the text of every Slack message |
-| `real_time/cmt/pipeline.py` | The Auto CMT runs, outlier stations and selection |
+| `real_time/cmt/pipeline.py` | The Auto CMT: relocation, BayesISOLA baseline and pruning |
 | `real_time/cmt/launch.py` | Launches the Auto CMT in the background and reports when it finishes |
 | `real_time/cmt/cleanup.py` | Cleans up CMT run folders and Green's function stores |
 | `scripts/real_time_eq_runs.py` | CLI for `run-event` / `poll-earthquake-data` |
