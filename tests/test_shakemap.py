@@ -302,6 +302,37 @@ def test_generate_shakemap(tmp_path: Path):
     assert info_2["source"]["mag"] == 4.6 and info_2["source"]["from_cmt"]
 
 
+@pytest.mark.parametrize(
+    ("centroid_depth", "d_depth"),
+    [(12.0, 4.0), (1.0, -6.5)],
+)
+def test_apply_cmt_moves_plane_to_centroid(
+    tmp_path: Path, centroid_depth: float, d_depth: float
+):
+    """The plane moves to the CMT centroid depth, but never above the surface."""
+    src = make_source()
+    cmt_ffp = tmp_path / "cmt_solution.csv"
+    pd.DataFrame(
+        [
+            {
+                "Mw": 4.6,
+                "Latitude": EV_LAT + 0.01,
+                "Longitude": EV_LON,
+                "CD": centroid_depth,
+            }
+        ]
+    ).to_csv(cmt_ffp, index=False)
+    moved = event.apply_cmt(src, cmt_ffp)
+    assert moved.mag == 4.6
+    assert moved.hyp_depth == pytest.approx(EV_DEPTH + d_depth)
+    assert moved.ztor == pytest.approx(src.ztor + d_depth)
+    assert moved.zbot == pytest.approx(src.zbot + d_depth)
+    np.testing.assert_allclose(
+        moved.corners[..., 2], src.corners[..., 2] + d_depth * 1000
+    )
+    np.testing.assert_allclose(moved.corners[..., 0], src.corners[..., 0] + 0.01)
+
+
 def test_sample_vs30_projected_raster(tmp_path: Path):
     """A raster in NZTM (like the NZCVM map) is sampled at the right place."""
     from pyproj import Transformer

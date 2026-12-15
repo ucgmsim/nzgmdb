@@ -103,6 +103,10 @@ def apply_cmt(source: Source, cmt_solution_ffp: Path):
     """
     The rupture moved to a CMT solution: its Mw, and the plane shifted to its centroid.
 
+    The plane keeps its shape and moves by the hypocentre to centroid offset, in
+    latitude, longitude and depth. A shallower centroid moves it up only until its
+    top reaches the surface.
+
     Parameters
     ----------
     source : Source
@@ -118,14 +122,19 @@ def apply_cmt(source: Source, cmt_solution_ffp: Path):
     cmt = pd.read_csv(cmt_solution_ffp).iloc[0]
     d_lat = float(cmt["Latitude"]) - source.hyp_lat
     d_lon = float(cmt["Longitude"]) - source.hyp_lon
+    d_depth = max(float(cmt["CD"]) - source.hyp_depth, -source.ztor)
     corners = source.corners.copy()
     corners[..., 0] += d_lat
     corners[..., 1] += d_lon
+    corners[..., 2] += d_depth * 1000
     return dataclasses.replace(
         source,
         mag=float(cmt["Mw"]),
         hyp_lat=float(cmt["Latitude"]),
         hyp_lon=float(cmt["Longitude"]),
+        hyp_depth=source.hyp_depth + d_depth,
+        ztor=source.ztor + d_depth,
+        zbot=source.zbot + d_depth,
         corners=corners,
     )
 
