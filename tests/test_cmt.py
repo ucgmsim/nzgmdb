@@ -8,8 +8,11 @@ import pandas as pd
 import pytest
 
 from nzgmdb.management.file_structure import CMTFileNames
+from nzgmdb.management.timing import StepTimer
 from nzgmdb.real_time import slack
 from nzgmdb.real_time.cmt import cleanup as cmt_cleanup
+from nzgmdb.real_time.cmt import launch as cmt_launch
+from nzgmdb.real_time.cmt import pipeline as cmt_pipeline
 
 
 def make_run_dir(run_dir: Path) -> Path:
@@ -128,6 +131,8 @@ def test_format_cmt_timing():
             ("pipeline", "relocation", 100.0),
             ("pipeline", "run_cmt", 300.0),
             ("pipeline", "total", 400.0),
+            ("cmt", "baseline", 120.0),
+            ("cmt", "pruning", 180.0),
             ("baseline", "greens_functions", 60.0),
             ("baseline", "plots", 90.0),
             ("baseline", "total", 300.0),
@@ -137,3 +142,39 @@ def test_format_cmt_timing():
     text = slack.format_cmt_timing(timings_df)
     assert "relocation" in text and "run_cmt" in text
     assert "plots 30%" in text
+    # run_cmt is split into baseline and pruning, which are not BayesISOLA stages
+    assert "run_cmt 5m00s (baseline 2m00s, pruning 3m00s)" in text
+    assert "pruning 60%" not in text
+
+
+def test_build_timings_df_cmt_split(tmp_path: Path):
+    """The baseline / pruning split from cmt_selection.csv is added as run = cmt rows."""
+    pd.DataFrame([{"run": "baseline", "baseline_s": 120.0, "prune_s": 180.0}]).to_csv(
+        tmp_path / CMTFileNames.CMT_SELECTION, index=False
+    )
+    timer = StepTimer()
+    timer.lap("run_cmt")
+    timings_df = cmt_pipeline.build_timings_df(tmp_path, timer)
+    cmt_df = timings_df[timings_df["run"] == "cmt"].set_index("stage")
+    assert cmt_df["seconds"].to_dict() == {"baseline": 120.0, "pruning": 180.0}
+    assert cmt_df["percent"].to_dict() == {"baseline": 40.0, "pruning": 60.0}
+
+
+def test_launch_passes_profile(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    """Real-time launches profile the CMT by default."""
+    commands = []
+
+    class FakePopen:
+        def __init__(self, cmd: list[str], **kwargs):  # noqa: D107  # numpydoc ignore=GL08
+            commands.append(cmd)
+            self.pid = 1
+
+    monkeypatch.setattr(cmt_launch.subprocess, "Popen", FakePopen)
+    monkeypatch.setattr(cmt_launch, "_watch_and_notify", lambda *args: None)
+    event_csv = tmp_path / "event.csv"
+    event_csv.write_text("evid\n")
+    cmt_launch.launch_cmt_background("2024p000001", event_csv, tmp_path / "cmt_1d")
+    cmt_launch.launch_cmt_background(
+        "2024p000001", event_csv, tmp_path / "cmt_1d", profile=False
+    )
+    assert "--profile" in commands[0] and "--profile" not in commands[1]

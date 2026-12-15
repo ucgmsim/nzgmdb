@@ -4,7 +4,6 @@ Module to manage the configuration file for constants and configuration settings
 
 import os
 from enum import StrEnum
-from pathlib import Path
 
 import yaml
 
@@ -187,22 +186,3 @@ class Config:
             )
 
         return n_procs
-
-    def get_machine_path(self, machine_name: MachineName, key: str) -> Path | None:
-        """
-        Get a file path set for a machine in the machine config.
-
-        Parameters
-        ----------
-        machine_name : MachineName
-            The name of the machine.
-        key : str
-            The path key, e.g. "relocation_sfile".
-
-        Returns
-        -------
-        Path or None
-            The path, or None if it is not set for the machine.
-        """
-        value = (self._machine_config_data.get(machine_name.value) or {}).get(key)
-        return Path(value) if value else None

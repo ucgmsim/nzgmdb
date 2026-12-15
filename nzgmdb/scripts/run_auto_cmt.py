@@ -10,7 +10,6 @@ import pandas as pd
 import typer
 from auto_cmt.run_cmt import DEFAULT_NZ_3DVM_PATH, DEFAULT_THREADS
 
-from nzgmdb.management import config as cfg
 from nzgmdb.real_time.cmt import pipeline as cmt_pipeline
 from nzgmdb.real_time.cmt.cleanup import (
     cleanup_cmt_run,
@@ -39,9 +38,14 @@ def run_cmt_pipeline(
     update_seismic_now: Annotated[bool, typer.Option(is_flag=True)] = False,
     event_dir: Annotated[Path | None, typer.Option(file_okay=False)] = None,
     relocate: Annotated[bool, typer.Option()] = True,
-    machine: Annotated[cfg.MachineName, typer.Option()] = cfg.MachineName.LOCAL,
-    model_sfile: Annotated[Path | None, typer.Option(dir_okay=False)] = None,
-    nll_bin: Annotated[Path | None, typer.Option(file_okay=False)] = None,
+    model_sfile: Annotated[
+        Path | None,
+        typer.Option(dir_okay=False, envvar=cmt_pipeline.RELOCATION_SFILE_ENV),
+    ] = None,
+    nll_bin: Annotated[
+        Path | None, typer.Option(file_okay=False, envvar=cmt_pipeline.NLL_BIN_ENV)
+    ] = None,
+    profile: Annotated[bool, typer.Option(is_flag=True)] = False,
 ) -> pd.DataFrame:
     """
     Run the CMT pipeline for one event.
@@ -80,14 +84,14 @@ def run_cmt_pipeline(
         miniSEED for the relocation, by default output_dir.parent.
     relocate : bool, optional
         Relocate with NonLinLoc before the CMT.
-    machine : cfg.MachineName, optional
-        Machine whose machine_config.yaml relocation_sfile and nll_bin are used.
     model_sfile : Path, optional
-        3-D velocity model SFile for the relocation, by default the machine's
-        relocation_sfile.
+        3-D velocity model SFile for the relocation, by default the
+        RELOCATION_SFILE environment variable.
     nll_bin : Path, optional
-        Folder with the NonLinLoc binaries, by default the machine's nll_bin,
-        else found on PATH.
+        Folder with the NonLinLoc binaries, by default the NLL_BIN environment
+        variable, else found on PATH.
+    profile : bool, optional
+        Write a cProfile dump of the relocation and CMT to cmt_profile.prof.
 
     Returns
     -------
@@ -95,7 +99,6 @@ def run_cmt_pipeline(
         Selection table, also written to cmt_selection.csv. Step and stage
         timings are written to timings.csv.
     """
-    config = cfg.Config()
     return cmt_pipeline.run_pipeline(
         event_id,
         output_dir,
@@ -105,8 +108,9 @@ def run_cmt_pipeline(
         threads=threads,
         nz_3dvm_path=nz_3dvm_path,
         relocate=relocate,
-        model_sfile=model_sfile or config.get_machine_path(machine, "relocation_sfile"),
-        nll_bin=nll_bin or config.get_machine_path(machine, "nll_bin"),
+        model_sfile=model_sfile,
+        nll_bin=nll_bin,
+        profile=profile,
         skip_cleanup=skip_cleanup,
         slack_thread_ts=slack_thread_ts,
         slack_summary=slack_summary,

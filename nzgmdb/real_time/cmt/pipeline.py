@@ -22,7 +22,12 @@ from auto_cmt.timing import TIMINGS_FILENAME as STAGE_TIMINGS_FILENAME
 
 from nzgmdb.data_retrieval import geonet
 from nzgmdb.management import file_structure
-from nzgmdb.management.timing import StepTimer, format_duration, safe_write_timings
+from nzgmdb.management.timing import (
+    StepTimer,
+    format_duration,
+    profile_to,
+    safe_write_timings,
+)
 from nzgmdb.real_time import seismic_now, slack
 from nzgmdb.real_time.cmt.cleanup import (
     cleanup_cmt_run,
@@ -34,6 +39,9 @@ from nzgmdb.real_time.cmt.launch import CMT_FAILED_STEP_MARKER
 logger = logging.getLogger(__name__)
 
 RELOCATION_DIRNAME = "relocation"
+# Environment variables with the relocation SFile and the NonLinLoc bin folder
+RELOCATION_SFILE_ENV = "RELOCATION_SFILE"
+NLL_BIN_ENV = "NLL_BIN"
 
 
 def build_event_csv(event_id: str, output_ffp: Path) -> Path:
@@ -127,7 +135,8 @@ def cleanup_event_runs(output_dir: Path) -> None:
 
 def build_timings_df(output_dir: Path, timer: StepTimer) -> pd.DataFrame:
     """
-    Combine the pipeline step timings with the baseline's BayesISOLA stage timings
+    Combine the pipeline step timings with the CMT's baseline / pruning split and
+    the baseline's BayesISOLA stage timings
 
     Parameters
     ----------
@@ -139,12 +148,21 @@ def build_timings_df(output_dir: Path, timer: StepTimer) -> pd.DataFrame:
     Returns
     -------
     pd.DataFrame
-        Timings with columns run ("pipeline" or "baseline"), stage, seconds, percent and,
-        for the baseline stages, calls and inclusive_s
+        Timings with columns run ("pipeline", "cmt" or "baseline"), stage, seconds,
+        percent and, for the baseline stages, calls and inclusive_s
     """
     pipeline_df = timer.to_dataframe().rename(columns={"step": "stage"})
     pipeline_df.insert(0, "run", "pipeline")
     timing_dfs = [pipeline_df]
+    # run_cmt split into the baseline run and the pruning trials
+    selection_ffp = output_dir / file_structure.CMTFileNames.CMT_SELECTION
+    if selection_ffp.is_file():
+        selection = pd.read_csv(selection_ffp).iloc[0]
+        split = {"baseline": selection["baseline_s"], "pruning": selection["prune_s"]}
+        cmt_df = pd.DataFrame({"stage": list(split), "seconds": list(split.values())})
+        cmt_df["percent"] = (100 * cmt_df["seconds"] / cmt_df["seconds"].sum()).round(1)
+        cmt_df.insert(0, "run", "cmt")
+        timing_dfs.append(cmt_df)
     stage_ffp = output_dir / BASELINE_DIRNAME / "results" / STAGE_TIMINGS_FILENAME
     if stage_ffp.is_file():
         stage_df = pd.read_csv(stage_ffp).rename(columns={"exclusive_s": "seconds"})
@@ -168,6 +186,7 @@ def run_pipeline(
     slack_thread_ts: str | None = None,
     slack_summary: str = "",
     update_seismic_now: bool = False,
+    profile: bool = False,
 ) -> pd.DataFrame:
     """
     Relocate one event from its NZGMDB picks and run the BayesISOLA CMT
@@ -205,6 +224,9 @@ def run_pipeline(
         Event summary shown in the Slack thread's parent message
     update_seismic_now : bool, optional
         Ask SeismicNow to apply the new CMT solution once finished
+    profile : bool, optional
+        Write a cProfile dump of the relocation and CMT (main process only) to
+        output_dir/cmt_profile.prof, by default False
 
     Returns
     -------
@@ -216,6 +238,7 @@ def run_pipeline(
     timer = StepTimer()
     thread = slack.EventThread(slack_thread_ts, slack_summary)
     output_dir.mkdir(parents=True, exist_ok=True)
+    profile_ffp = output_dir / file_structure.CMTFileNames.PROFILE if profile else None
     try:
         event_csv_ffp = output_dir / file_structure.CMTFileNames.EVENT_CSV
         if event_csv is None:
@@ -225,45 +248,48 @@ def run_pipeline(
         event_row = load_event_row(event_id, event_csv_ffp)
         timer.lap("event_csv")
 
-        relocated_event_csv = None
-        if relocate:
-            if model_sfile is None:
-                raise ValueError("model_sfile is needed to relocate the event")
-            start = time.perf_counter()
-            relocated_df = relocate_from_nzgmdb(
-                event_row,
-                *relocation_inputs(event_dir, event_row),
-                output_dir / RELOCATION_DIRNAME,
-                model_sfile=model_sfile,
-                nll_bin=nll_bin,
-            )
-            relocated_event_csv = (
-                output_dir / RELOCATION_DIRNAME / RELOCATED_EVENT_FILENAME
-            )
-            thread.reply(
-                slack.format_relocation(
-                    relocated_df.iloc[0], time.perf_counter() - start
+        with profile_to(profile_ffp):
+            relocated_event_csv = None
+            if relocate:
+                if model_sfile is None:
+                    raise ValueError(
+                        f"No relocation SFile: set {RELOCATION_SFILE_ENV} or pass --model-sfile"
+                    )
+                start = time.perf_counter()
+                relocated_df = relocate_from_nzgmdb(
+                    event_row,
+                    *relocation_inputs(event_dir, event_row),
+                    output_dir / RELOCATION_DIRNAME,
+                    model_sfile=model_sfile,
+                    nll_bin=nll_bin,
                 )
+                relocated_event_csv = (
+                    output_dir / RELOCATION_DIRNAME / RELOCATED_EVENT_FILENAME
+                )
+                thread.reply(
+                    slack.format_relocation(
+                        relocated_df.iloc[0], time.perf_counter() - start
+                    )
+                )
+                timer.lap("relocation")
+
+            logger.info("Building the velocity model grid")
+            velocity_model = build_nz_velocity_grid(nz_3dvm_path)
+            timer.lap("velocity_grid")
+
+            thread.reply(
+                f"{slack.CMT_EMOJI} CMT started: jackknife baseline, "
+                f"then automatic pruning, {threads} threads"
             )
-            timer.lap("relocation")
-
-        logger.info("Building the velocity model grid")
-        velocity_model = build_nz_velocity_grid(nz_3dvm_path)
-        timer.lap("velocity_grid")
-
-        thread.reply(
-            f"{slack.CMT_EMOJI} CMT started: jackknife baseline, "
-            f"then automatic pruning, {threads} threads"
-        )
-        selection_df = run_event(
-            event_row,
-            output_dir,
-            velocity_model,
-            real_time=real_time,
-            threads=threads,
-            relocated_event_csv=relocated_event_csv,
-        )
-        timer.lap("run_cmt")
+            selection_df = run_event(
+                event_row,
+                output_dir,
+                velocity_model,
+                real_time=real_time,
+                threads=threads,
+                relocated_event_csv=relocated_event_csv,
+            )
+            timer.lap("run_cmt")
     except Exception:
         # Read by real_time.cmt.launch for the Slack failure message
         last_step = timer.rows[-1]["step"] if timer.rows else "start"

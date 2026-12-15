@@ -56,9 +56,9 @@ python -m nzgmdb.scripts.run_auto_cmt run-cmt-pipeline <event_id> <event_dir>/cm
 | `--event-csv` | built from GeoNet | Event CSV (`evid, datetime, lat, lon, depth, mag`) |
 | `--event-dir` | parent of the output folder | NZGMDB event folder with the picks, StationXML and miniSEED for the relocation |
 | `--relocate` / `--no-relocate` | on | Relocate with NonLinLoc first |
-| `--machine` | `local` | Machine whose `relocation_sfile` and `nll_bin` in `nzgmdb/config/machine_config.yaml` are used |
-| `--model-sfile` | machine's `relocation_sfile` | 3-D velocity model SFile for the relocation |
-| `--nll-bin` | machine's `nll_bin`, else `PATH` | NonLinLoc `Grid2Time`/`NLLoc` folder |
+| `--model-sfile` | `$RELOCATION_SFILE` | 3-D velocity model SFile for the relocation |
+| `--nll-bin` | `$NLL_BIN`, else `PATH` | NonLinLoc `Grid2Time`/`NLLoc` folder |
+| `--profile` | off (on for real-time launches) | Write a cProfile dump of the relocation and CMT to `cmt_profile.prof` |
 | `--real-time` | off | Use GeoNet's near-real-time FDSN service |
 | `--threads` | 16 | Axitra/inversion processes |
 | `--nz-3dvm-path` | bundled `nz3dvm_2p3.csv` | 3-D NZ velocity model for the 1-D station models |
@@ -66,6 +66,15 @@ python -m nzgmdb.scripts.run_auto_cmt run-cmt-pipeline <event_id> <event_dir>/cm
 | `--slack-thread-ts` | none | Slack thread of the event to reply into after the relocation and the solution. No Slack messages without it |
 | `--slack-summary` | empty | Event summary shown in the Slack thread's parent message |
 | `--update-seismic-now` | off | Ask SeismicNow to apply the new CMT solution once the pipeline has finished |
+
+The relocation reads its SFile and NonLinLoc folder from environment variables, so the real-time service (and any manual run) needs:
+
+```bash
+export RELOCATION_SFILE=/scratch/SeismicNow/code/obs/reloc/nz_gmdb_1km_300km_ep_q.sfile  # Hypocentre
+export NLL_BIN=/scratch/SeismicNow/code/obs/reloc/NonLinLoc/bin  # optional if Grid2Time/NLLoc are on PATH
+```
+
+Without `RELOCATION_SFILE` (or `--model-sfile`) the pipeline stops with an error naming the variable; use `--no-relocate` to run from the catalogue hypocentre.
 
 Slack messages need the `SLACK_BOT_TOKEN` and `SLACK_CHANNEL` environment variables. Without them, Slack calls are logged as failures and skipped, and the pipeline carries on.
 
@@ -90,7 +99,8 @@ cmt_1d/
 │   └── candidate_C#/        # pruning trials (cleaned)
 ├── cmt_selection.csv        # baseline and trials: VR, Mw, depth, stability, removed/added stations, selected
 ├── cmt_solution.csv         # the selected solution
-├── timings.csv              # pipeline step timings + the baseline's BayesISOLA stage timings
+├── timings.csv              # pipeline steps, baseline / pruning split, the baseline's BayesISOLA stages
+├── cmt_profile.prof         # cProfile dump with --profile (real-time launches)
 └── cmt_1d_run.log           # pipeline log (real-time launches only)
 ```
 
@@ -99,16 +109,19 @@ cmt_1d/
 `cmt_1d/timings.csv` combines:
 
 - **`run = pipeline` rows:** event CSV, relocation, velocity grid, CMT (baseline and pruning) and the total.
+- **`run = cmt` rows:** the CMT split into the baseline run and the pruning trials (also `baseline_s` / `prune_s` in `cmt_selection.csv`).
 - **`run = baseline` rows:** BayesISOLA stage timings from `cmt_solutions` (download, Green's functions, MT inversion, jackknife, plots, …).
 
-For real-time events the Slack completion message adds a timing line, e.g. `Timing: total 7m32s (relocation 1m43s, run_cmt 5m49s); slowest stages: plots 20%, greens_functions 17%`. On 2026p889813 the whole pipeline took about 7.5 minutes on Hypocentre with 16 threads.
+For real-time events the Slack completion message adds a timing line, e.g. `Timing: total 7m32s (relocation 1m43s, run_cmt 5m49s); slowest stages: plots 20%, greens_functions 17%`. On 2026p889813 (16 threads on Hypocentre) the pipeline took about 7.5 minutes when pruning was skipped, and 30.6 minutes with one pruning trial (relocation 1 min).
+
+Real-time launches pass `--profile`, so `cmt_1d/cmt_profile.prof` profiles the relocation and CMT of the CMT process (BayesISOLA's worker processes show up only as waiting time). Only the baseline's BayesISOLA stages are timed; the trials' total is the `pruning` row.
 
 The NZGMDB part of the real-time run (`real_time_eq_runs.py run-event`, up to the CMT launch) writes its own timings to `<event_dir>/nzgmdb_timings.csv`, one row per pipeline step. With `--profile` (the default) it also writes a cProfile dump of the main process to `<event_dir>/nzgmdb_profile.prof`. Steps that run in worker pools show up there only as waiting time, so use `nzgmdb_timings.csv` to see which step is slow.
 
 View any profile with:
 
 ```bash
-snakeviz <path>/profile.prof
+snakeviz <event_dir>/cmt_1d/cmt_profile.prof
 ```
 
 ## Cleanup

@@ -80,6 +80,8 @@ export SLACK_BOT_TOKEN=<bot token>
 export SLACK_CHANNEL=<channel id>
 ```
 
+The Auto CMT relocation also needs `RELOCATION_SFILE` (and `NLL_BIN` unless NonLinLoc is on `PATH`), see [Auto CMT](https://github.com/ucgmsim/nzgmdb/wiki/Auto-CMT).
+
 Each event gets one parent message showing its status and summary, with timestamped replies in its thread for each stage, failure or SeismicNow change. Slack errors are logged and never stop the pipeline. A crash in `run-event` is reported in the thread before it is raised.
 
 ---

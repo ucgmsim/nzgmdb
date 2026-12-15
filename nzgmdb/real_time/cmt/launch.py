@@ -248,7 +248,7 @@ def launch_cmt_background(
     threads: int | None = None,
     slack_thread: slack.EventThread | None = None,
     update_seismic_now: bool = False,
-    machine: str | None = None,
+    profile: bool = True,
 ) -> subprocess.Popen:
     """
     Launch the CMT pipeline for one event as a detached background process.
@@ -297,9 +297,9 @@ def launch_cmt_background(
     update_seismic_now : bool, optional
         Ask SeismicNow to apply the CMT solution once the pipeline finishes,
         by default False.
-    machine : str, optional
-        Machine name for the relocation paths in machine_config.yaml, by
-        default the pipeline's own default.
+    profile : bool, optional
+        Write a cProfile dump of the relocation and CMT to
+        output_dir/cmt_profile.prof, by default True.
 
     Returns
     -------
@@ -329,8 +329,8 @@ def launch_cmt_background(
         cmd += ["--threads", str(threads)]
     if update_seismic_now:
         cmd.append("--update-seismic-now")
-    if machine is not None:
-        cmd += ["--machine", machine]
+    if profile:
+        cmd.append("--profile")
     if slack_thread is not None and slack_thread.ts is not None:
         cmd += [
             "--slack-thread-ts",

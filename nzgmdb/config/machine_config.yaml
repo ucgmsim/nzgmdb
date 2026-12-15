@@ -23,9 +23,6 @@ mantle:
   distances: 28
   upload: 28
 hypocentre:
-  # Relocation: NZCVM SFile (EPSG:2193) and NonLinLoc Grid2Time/NLLoc folder
-  relocation_sfile: /scratch/SeismicNow/code/obs/reloc/nz_gmdb_1km_300km_ep_q.sfile
-  nll_bin: /scratch/SeismicNow/code/obs/reloc/NonLinLoc/bin
   geonet: 44
   extraction: 32
   tec_domain: 44

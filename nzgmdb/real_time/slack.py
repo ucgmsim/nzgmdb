@@ -562,29 +562,29 @@ def format_cmt_timing(timings_df: pd.DataFrame) -> str:
     Returns
     -------
     str
-        Time of each pipeline step, the total and the slowest BayesISOLA
-        stages of the baseline.
+        Time of each pipeline step (run_cmt split into baseline and pruning),
+        the total and the slowest BayesISOLA stages of the baseline.
     """
     pipeline_df = timings_df[timings_df["run"] == "pipeline"]
     is_total = pipeline_df["stage"] == "total"
+    # run_cmt split into the baseline and the pruning trials
+    cmt_df = timings_df[timings_df["run"] == "cmt"]
+    cmt_split = ", ".join(
+        f"{row.stage} {format_duration(row.seconds)}" for row in cmt_df.itertuples()
+    )
     steps = ", ".join(
         f"{row.stage} {format_duration(row.seconds)}"
+        + (f" ({cmt_split})" if row.stage == "run_cmt" and cmt_split else "")
         for row in pipeline_df[~is_total].itertuples()
     )
     pipeline_total = pipeline_df.loc[is_total, "seconds"]
     total = format_duration(pipeline_total.iloc[0]) if len(pipeline_total) else "?"
 
     # Slowest BayesISOLA stages of the baseline
-    stages_df = timings_df[
-        (timings_df["run"] != "pipeline")
-        & ~timings_df["stage"].isin(["total", "cleanup"])
-    ]
+    baseline_df = timings_df[timings_df["run"] == "baseline"]
+    stages_df = baseline_df[~baseline_df["stage"].isin(["total", "cleanup"])]
     run_seconds = max(
-        timings_df.loc[
-            (timings_df["run"] != "pipeline") & (timings_df["stage"] == "total"),
-            "seconds",
-        ].sum(),
-        1e-9,
+        baseline_df.loc[baseline_df["stage"] == "total", "seconds"].sum(), 1e-9
     )
     stage_seconds = (
         stages_df.groupby("stage")["seconds"].sum().nlargest(TIMING_TOP_STAGES)
