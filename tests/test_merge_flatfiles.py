@@ -2,6 +2,7 @@
 
 from pathlib import Path
 
+import numpy as np
 import pandas as pd
 
 from nzgmdb.data_processing import merge_flatfiles, quality_db
@@ -88,7 +89,8 @@ def test_merge_dbs(tmp_path: Path):
             assert pga == {"STA1": 1.0, "STA2": 2.0, "STA3": 2.0}, flatfile_name
 
     assert (
-        output_dir / file_structure.FlatfileNames.GROUND_MOTION_IM_ROTD0_ORIENTATION_FLAT
+        output_dir
+        / file_structure.FlatfileNames.GROUND_MOTION_IM_ROTD0_ORIENTATION_FLAT
     ).suffix == ".parquet"
 
 
@@ -141,3 +143,20 @@ def test_filter_station_table_on_chan_loc(tmp_path: Path):
         ["STA1", "HN", "20"],
         ["STA1", "HN", "00"],
     ]
+
+
+def test_lowpass_filter_frequencies():
+    """LPF is the fmax, or the scaled Nyquist default when fmax is NaN."""
+    gm_df = pd.DataFrame(
+        {
+            "fmax_X": [10.0, np.nan, 20.0],
+            "fmax_Y": [12.0, np.nan, 8.0],
+            "fmax_Z": [9.0, np.nan, np.nan],
+            "lpf_default": [80.0, 20.0, 80.0],
+        }
+    )
+
+    lpf_h, lpf_v = merge_flatfiles.lowpass_filter_frequencies(gm_df)
+
+    assert lpf_h.tolist() == [10.0, 20.0, 8.0]
+    assert lpf_v.tolist() == [9.0, 20.0, 80.0]

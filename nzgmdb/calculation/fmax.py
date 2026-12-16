@@ -4,6 +4,7 @@ Calculates the maximum useable frequency (fmax).
 
 import functools
 import multiprocessing as mp
+from enum import StrEnum
 from pathlib import Path
 from typing import Optional
 
@@ -13,6 +14,60 @@ import pandas as pd
 from nzgmdb.management import config as cfg
 from nzgmdb.management import custom_errors, file_structure
 from nzgmdb.mseed_management import reading
+
+FMAX_COLUMNS = [
+    "record_id",
+    "fmax_000",
+    "fmax_090",
+    "fmax_ver",
+    "fmax_status",
+    "lpf_default",
+]
+
+
+class FmaxStatus(StrEnum):
+    """How the fmax of a record was found, saved in the fmax_status column."""
+
+    COMPUTED = "computed"
+    SCREENING_FAILED = "screening_failed"
+    NO_SNR = "no_snr"
+    INVALID_MSEED = "invalid_mseed"
+    BYPASS = "bypass"
+
+
+def nan_fmax_record(
+    record_id: str, status: FmaxStatus, lpf_default: float = np.nan
+) -> pd.DataFrame:
+    """
+    Fmax row for a record whose fmax could not be computed.
+
+    Parameters
+    ----------
+    record_id : str
+        The record id
+    status : FmaxStatus
+        Why the fmax could not be computed
+    lpf_default : float, optional
+        The default lowpass filter frequency (scaled Nyquist) used in processing
+        when there is no fmax, by default NaN
+
+    Returns
+    -------
+    pd.DataFrame
+        Single row with NaN fmax values and the status
+    """
+    return pd.DataFrame(
+        [
+            {
+                "record_id": record_id,
+                "fmax_000": np.nan,
+                "fmax_090": np.nan,
+                "fmax_ver": np.nan,
+                "fmax_status": status.value,
+                "lpf_default": lpf_default,
+            }
+        ]
+    )
 
 
 def run_full_fmax_calc(
@@ -82,9 +137,7 @@ def run_full_fmax_calc(
             if not all(value is None for value in meta_dfs):
                 fmax_df = pd.concat(meta_dfs).reset_index(drop=True)
             else:
-                fmax_df = pd.DataFrame(
-                    columns=["record_id", "fmax_000", "fmax_090", "fmax_ver"]
-                )
+                fmax_df = pd.DataFrame(columns=FMAX_COLUMNS)
             if not all(value is None for value in skipped_record_dfs):
                 skipped_records_df = pd.concat(skipped_record_dfs).reset_index(
                     drop=True
@@ -108,6 +161,12 @@ def run_full_fmax_calc(
                     how="left",
                     suffixes=("", "_bypass"),
                 )
+                has_bypass_fmax = (
+                    fmax_df[["fmax_000_bypass", "fmax_090_bypass", "fmax_ver_bypass"]]
+                    .notna()
+                    .any(axis=1)
+                )
+                fmax_df.loc[has_bypass_fmax, "fmax_status"] = FmaxStatus.BYPASS.value
                 fmax_df["fmax_000"] = fmax_df["fmax_000_bypass"].fillna(
                     fmax_df["fmax_000"]
                 )
@@ -170,7 +229,9 @@ def assess_snr_and_get_fmax(
     Returns
     -------
     fmax_record: pd.DataFrame
-        DataFrame containing the fmax values, if the record is skipped the values are set to the Nyquist frequency.
+        DataFrame containing the fmax values, fmax_status and lpf_default
+        (the scaled Nyquist lowpass used in processing when there is no fmax).
+        If the fmax could not be computed (e.g. screening failed) the fmax values are NaN.
     skipped_record: pd.DataFrame | None
         If the record is skipped, returns a DataFrame containing the reason for skipping, otherwise returns None.
     """
@@ -181,16 +242,7 @@ def assess_snr_and_get_fmax(
     try:
         mseed = reading.read_mseed_to_stream(filename)
     except custom_errors.InvalidMseedFileError:
-        fmax_record = pd.DataFrame(
-            [
-                {
-                    "record_id": record_id,
-                    "fmax_000": np.nan,
-                    "fmax_090": np.nan,
-                    "fmax_ver": np.nan,
-                }
-            ]
-        )
+        fmax_record = nan_fmax_record(record_id, FmaxStatus.INVALID_MSEED)
         skipped_record = pd.DataFrame(
             [
                 {
@@ -211,17 +263,7 @@ def assess_snr_and_get_fmax(
     snr_filename = file_structure.get_snr_fas_ffp(snr_fas_output_dir, filename)
 
     if not snr_filename.exists():
-        # Use the Nyquist frequency as the fmax
-        fmax_record = pd.DataFrame(
-            [
-                {
-                    "record_id": record_id,
-                    "fmax_000": scaled_nyquist_freq,
-                    "fmax_090": scaled_nyquist_freq,
-                    "fmax_ver": scaled_nyquist_freq,
-                }
-            ]
-        )
+        fmax_record = nan_fmax_record(record_id, FmaxStatus.NO_SNR, scaled_nyquist_freq)
         skipped_record = pd.DataFrame(
             [
                 {
@@ -278,17 +320,12 @@ def assess_snr_and_get_fmax(
         # keep the record
         skipped_record = None
 
-        snr_smooth_gtr_min_freq = snr_smooth.loc[
-            snr_with_freq_signal_noise["frequency"] > config.get_value("min_freq_Hz")
-        ]
-
+        above_min_freq = snr_with_freq_signal_noise["frequency"] > config.get_value(
+            "min_freq_Hz"
+        )
+        snr_smooth_gtr_min_freq = snr_smooth.loc[above_min_freq]
         freq_gtr_min_freq = (
-            snr_with_freq_signal_noise["frequency"]
-            .loc[
-                snr_with_freq_signal_noise["frequency"]
-                > config.get_value("min_freq_Hz")
-            ]
-            .to_numpy()
+            snr_with_freq_signal_noise["frequency"].loc[above_min_freq].to_numpy()
         )
 
         calculate_fmax_partial = functools.partial(
@@ -311,23 +348,16 @@ def assess_snr_and_get_fmax(
                     "fmax_ver": calculate_fmax_partial(
                         snr_smooth_gtr_min_freq["snr_ver"]
                     ),
+                    "fmax_status": FmaxStatus.COMPUTED.value,
+                    "lpf_default": scaled_nyquist_freq,
                 }
             ]
         )
 
-        ############################################################################
-
     else:
-        # Use the Nyquist frequency as the fmax
-        fmax_record = pd.DataFrame(
-            [
-                {
-                    "record_id": record_id,
-                    "fmax_000": scaled_nyquist_freq,
-                    "fmax_090": scaled_nyquist_freq,
-                    "fmax_ver": scaled_nyquist_freq,
-                }
-            ]
+        # Not enough signal to find an fmax
+        fmax_record = nan_fmax_record(
+            record_id, FmaxStatus.SCREENING_FAILED, scaled_nyquist_freq
         )
 
         skipped_record = pd.DataFrame(
