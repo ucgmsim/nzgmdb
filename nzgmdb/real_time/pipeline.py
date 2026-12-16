@@ -86,7 +86,10 @@ def update_eq_source_table(
 ) -> dict:
     """
     Update the earthquake source table with the latest data, such as
-    magnitude, latitude, longitude, and depth.
+    magnitude, latitude, longitude, depth and origin time.
+
+    The origin time must follow the location, GeoNet revises both together
+    and a stale time would offset every arrival downstream (relocation, CMT).
 
     Parameters
     ----------
@@ -112,6 +115,9 @@ def update_eq_source_table(
     # Update the data
     for column in ["mag", "lat", "lon", "depth"]:
         eq_source_df[column] = event_info[column]
+    eq_source_df["datetime"] = event_info["origin_time"].strftime(
+        "%Y-%m-%dT%H:%M:%S.%fZ"
+    )
 
     # Save the updated data
     eq_source_df.to_csv(eq_source_ffp, index=False)
