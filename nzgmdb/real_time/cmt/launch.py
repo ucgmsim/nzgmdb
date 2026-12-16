@@ -14,7 +14,7 @@ from pathlib import Path
 import pandas as pd
 
 from nzgmdb.management import file_structure
-from nzgmdb.real_time import slack
+from nzgmdb.real_time import busy, slack
 
 logger = logging.getLogger(__name__)
 
@@ -203,6 +203,7 @@ def _watch_and_notify(
     output_dir: Path,
     log_path: Path,
     slack_thread: slack.EventThread | None,
+    busy_marker: Path | None = None,
 ) -> None:
     """
     Wait for the CMT subprocess to exit and post a Slack reply reporting
@@ -224,8 +225,12 @@ def _watch_and_notify(
     slack_thread : slack.EventThread, optional
         Slack thread of the event to reply into. If None, no Slack message is
         sent.
+    busy_marker : Path, optional
+        Live busy marker of the CMT, removed once it exits.
     """
     returncode = process.wait()
+    if busy_marker is not None:
+        busy.clear_busy(busy_marker)
 
     if slack_thread is None:
         return
@@ -249,6 +254,8 @@ def launch_cmt_background(
     slack_thread: slack.EventThread | None = None,
     update_seismic_now: bool = False,
     profile: bool = True,
+    detach: bool = True,
+    busy_dir: Path | None = None,
 ) -> subprocess.Popen:
     """
     Launch the CMT pipeline for one event as a detached background process.
@@ -257,7 +264,7 @@ def launch_cmt_background(
     (``real_time.cmt.pipeline``: NonLinLoc relocation, BayesISOLA
     jackknife baseline and automatic pruning), so this function only
     launches and reports on it.
-    The subprocess is started in its own session (``start_new_session=True``),
+    By default the subprocess is started in its own session (``detach=True``),
     so it keeps running even if the caller's process is later interrupted.
     A daemon thread waits on it in the background and, once it exits, posts
     a Slack reply reporting success or failure - this call itself never
@@ -300,6 +307,13 @@ def launch_cmt_background(
     profile : bool, optional
         Write a cProfile dump of the relocation and CMT to
         output_dir/cmt_profile.prof, by default True.
+    detach : bool, optional
+        Start the pipeline in its own session so it outlives the caller, by
+        default True. Batch reruns pass False so stopping the caller's process
+        group also stops the CMT.
+    busy_dir : Path, optional
+        Live busy marker folder (see ``real_time.busy``). A marker named
+        ``<event_id>.cmt`` holds the CMT's pid until it exits, by default None.
 
     Returns
     -------
@@ -347,7 +361,7 @@ def launch_cmt_background(
             stdout=log_file,
             stderr=subprocess.STDOUT,
             stdin=subprocess.DEVNULL,
-            start_new_session=True,
+            start_new_session=detach,
             # Headless plotting, interactive backends crash forked BayesISOLA workers
             env={**os.environ, "MPLBACKEND": "Agg"},
         )
@@ -363,9 +377,14 @@ def launch_cmt_background(
         slack_thread.reply(slack.format_cmt_launched(process.pid, log_path))
         slack_thread.set_status(slack.STATUS_CMT_RUNNING)
 
+    busy_marker = (
+        busy.mark_busy(busy_dir, f"{event_id}.cmt", pid=process.pid)
+        if busy_dir is not None
+        else None
+    )
     watcher = threading.Thread(
         target=_watch_and_notify,
-        args=(process, event_id, output_dir, log_path, slack_thread),
+        args=(process, event_id, output_dir, log_path, slack_thread, busy_marker),
         daemon=True,
     )
     watcher.start()

@@ -17,7 +17,7 @@ from nzgmdb.data_retrieval import geonet
 from nzgmdb.management import config as cfg
 from nzgmdb.management import custom_errors, file_structure
 from nzgmdb.management.timing import StepTimer, profile_to, safe_write_timings
-from nzgmdb.real_time import seismic_now, slack
+from nzgmdb.real_time import busy, seismic_now, slack
 from nzgmdb.real_time.cmt.launch import launch_cmt_background
 from nzgmdb.real_time.shakemap.pipeline import run_shakemap_step
 from nzgmdb.scripts import run_gmc, run_nzgmdb
@@ -126,6 +126,8 @@ def run_event(
     add_seismic_now: bool = False,
     machine: cfg.MachineName = cfg.MachineName.LOCAL,
     profile: bool = True,
+    busy_dir: Path | None = None,
+    rerun: bool = False,
 ) -> bool:
     """
     Run the NZGMDB pipeline for a specific event in near-real-time mode.
@@ -146,6 +148,13 @@ def run_event(
         Write a cProfile dump of the main process to nzgmdb_profile.prof in
         the event directory (default is True). Step timings are always
         written to nzgmdb_timings.csv.
+    busy_dir : Path, optional
+        Live busy marker folder, passed to the CMT launch so batch reruns can
+        see it running (default is None).
+    rerun : bool, optional
+        Rerun of an event that may already be on SeismicNow (batch backfill):
+        it is updated rather than added, and the CMT runs in this process
+        group and is waited for (default is False).
 
     Returns
     -------
@@ -165,6 +174,8 @@ def run_event(
                 machine,
                 timer,
                 thread,
+                busy_dir,
+                rerun,
             )
     except Exception as exc:
         # Report the crash in the event's thread (if started), then let it propagate
@@ -187,6 +198,8 @@ def _run_event(
     machine: cfg.MachineName,
     timer: StepTimer,
     thread: slack.EventThread,
+    busy_dir: Path | None = None,
+    rerun: bool = False,
 ) -> bool:
     """
     Run the NZGMDB pipeline steps for run_event, recording each step's time.
@@ -207,6 +220,10 @@ def _run_event(
         Timer each finished step is recorded in.
     thread : slack.EventThread
         Slack thread for the event, started here when add_seismic_now is set.
+    busy_dir : Path, optional
+        Live busy marker folder for the CMT launch.
+    rerun : bool, optional
+        Update rather than add the event on SeismicNow and wait for the CMT.
 
     Returns
     -------
@@ -322,7 +339,14 @@ def _run_event(
                 slack.STATUS_REMOVED, slack.format_event_summary(event_id, **event_info)
             )
             return False
-        if not seismic_now.add_event(event_id, event_info, thread):
+        if rerun:
+            # Already on SeismicNow from its first run, added if it is not
+            added = seismic_now.update_event(
+                event_id, event_info, thread
+            ) or seismic_now.add_event(event_id, event_info, thread)
+        else:
+            added = seismic_now.add_event(event_id, event_info, thread)
+        if not added:
             return False
         timer.lap("seismic_now_add")
 
@@ -397,18 +421,24 @@ def _run_event(
 
         # Event is finalised on SeismicNow, launch the relocation + CMT pipeline
         # as a detached background process
-        launch_cmt_background(
+        cmt_process = launch_cmt_background(
             event_id,
             eq_source_ffp,
             file_structure.get_cmt_dir(event_dir),
             slack_thread=thread,
             update_seismic_now=True,
+            detach=not rerun,
+            busy_dir=busy_dir,
         )
         timer.lap("launch_cmt")
 
         # NZ ShakeMap version from the final (quality filtered) records
         run_shakemap_step(event_dir, "final", thread)
         timer.lap("shakemap_final")
+
+        if rerun:
+            cmt_process.wait()
+            timer.lap("cmt_wait")
 
     return True
 
@@ -473,15 +503,19 @@ def poll(
                     continue
                 event_dir.mkdir()
 
+                busy_dir = main_dir / busy.BUSY_DIRNAME
                 try:
-                    result = run_event(
-                        event_id,
-                        event_dir,
-                        nzcvm_data_ffp,
-                        add_seismic_now,
-                        machine,
-                        profile,
-                    )
+                    # Batch reruns give way while the marker is there
+                    with busy.busy(busy_dir, f"{event_id}.nzgmdb"):
+                        result = run_event(
+                            event_id,
+                            event_dir,
+                            nzcvm_data_ffp,
+                            add_seismic_now,
+                            machine,
+                            profile,
+                            busy_dir=busy_dir,
+                        )
                 except Exception:  # noqa: BLE001
                     # Already reported in the event's Slack thread, keep polling
                     logger.exception("Event %s crashed", event_id)
