@@ -81,6 +81,34 @@ def download_earthquake_data(
     return df
 
 
+def use_near_real_time(event_id: str) -> bool:
+    """
+    Check whether an event is recent enough for GeoNet's near-real-time FDSN
+
+    Older events (e.g. reruns of past events) use the GeoNet archive FDSN instead,
+    as service-nrt only keeps the last days of waveforms.
+
+    Parameters
+    ----------
+    event_id : str
+        The event ID.
+
+    Returns
+    -------
+    bool
+        True to use service-nrt, False to use the archive. True if the origin
+        time cannot be found.
+    """
+    archive_after_days = cfg.Config().get_value("real_time_archive_after_days")
+    try:
+        origin_time = geonet.fetch_quake(event_id)["origin_time"]
+    except (requests.RequestException, ValueError, KeyError) as exc:
+        logger.warning("No origin time for %s, using service-nrt: %s", event_id, exc)
+        return True
+    age = datetime.datetime.now(datetime.UTC) - origin_time
+    return age < datetime.timedelta(days=archive_after_days)
+
+
 def update_eq_source_table(
     event_dir: Path,
 ) -> dict:
@@ -221,6 +249,12 @@ def _run_event(
     """
     try:
         config = cfg.Config()
+        # Past events are no longer on service-nrt, so use the archive FDSN
+        near_real_time = use_near_real_time(event_id)
+        if not near_real_time:
+            logger.info(
+                "Event %s is older than service-nrt keeps, using the archive", event_id
+            )
         # Execute custom pipeline
         run_nzgmdb.generate_site_table_basin(event_dir, nzcvm_data_ffp)
         timer.lap("site_table")
@@ -231,7 +265,7 @@ def _run_event(
             None,
             config.get_n_procs(machine, cfg.WorkflowStep.GEONET),
             only_event_ids=[event_id],
-            real_time=True,
+            real_time=near_real_time,
             mp_sites=True,
         )
         timer.lap("geonet_data")
@@ -243,7 +277,7 @@ def _run_event(
             flatfile_dir
             / file_structure.PreFlatfileNames.STATION_EXTRACTION_TABLE_GEONET,
             config.get_n_procs(machine, cfg.WorkflowStep.EXTRACTION),
-            real_time=True,
+            real_time=near_real_time,
         )
         timer.lap("extract_waveforms")
 
@@ -407,6 +441,7 @@ def _run_event(
             event_id,
             eq_source_ffp,
             file_structure.get_cmt_dir(event_dir),
+            real_time=near_real_time,
             slack_thread=thread,
             update_seismic_now=True,
         )
