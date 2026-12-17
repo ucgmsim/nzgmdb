@@ -17,6 +17,8 @@ real_time_min_mag: 3.5
 seismic_now_min_mag: 3.5
 # Seconds a real-time waveform request's end time must be in the past
 real_time_min_delay_s: 30
+# Events older than this many days use the GeoNet archive FDSN (service-nrt keeps about 9 days)
+real_time_archive_after_days: 7
 bbox:
   - 165.5205
   - -49.1817

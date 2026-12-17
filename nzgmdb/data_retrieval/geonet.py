@@ -840,7 +840,7 @@ def parse_geonet_information(
         inventory = inventory_xml.get_provider_inventory(
             real_time=True, level="channel"
         )
-        client_NZ = FDSN_Client(base_url=config.get_value("real_time_url"))
+        client_NZ = FDSN_Client(base_url=config.get_url("real_time_url"))
     else:
         inventory = inventory_xml.get_full_inventory(
             add_tmp_arrays=add_tmp_arrays, level="channel"

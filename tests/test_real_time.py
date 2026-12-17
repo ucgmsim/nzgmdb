@@ -204,3 +204,32 @@ def test_safe_write_timings_missing_dir(tmp_path: Path):
         pd.DataFrame({"step": ["a"]}), tmp_path / "removed" / "timings.csv"
     )
     assert not (tmp_path / "removed").exists()
+
+
+@pytest.mark.parametrize(
+    ("age_days", "expected"), [(1, True), (6.9, True), (7.1, False), (400, False)]
+)
+def test_use_near_real_time_by_event_age(
+    monkeypatch: pytest.MonkeyPatch, age_days: float, expected: bool
+):
+    """Events past real_time_archive_after_days use the archive FDSN."""
+    from nzgmdb.real_time import pipeline
+
+    origin = pd.Timestamp.now(tz="UTC") - pd.Timedelta(days=age_days)
+    monkeypatch.setattr(
+        pipeline.geonet,
+        "fetch_quake",
+        lambda event_id: {"origin_time": origin.floor("s").to_pydatetime()},
+    )
+    assert pipeline.use_near_real_time("2025p000001") is expected
+
+
+def test_use_near_real_time_defaults_to_nrt(monkeypatch: pytest.MonkeyPatch):
+    """Without an origin time the event stays on service-nrt."""
+    from nzgmdb.real_time import pipeline
+
+    def fail(event_id: str) -> dict:
+        raise requests.ConnectionError("GeoNet down")
+
+    monkeypatch.setattr(pipeline.geonet, "fetch_quake", fail)
+    assert pipeline.use_near_real_time("2025p000001") is True

@@ -83,7 +83,7 @@ def get_provider_inventory(
     max_lon = 180
 
     if real_time:
-        provider = config.get_value("real_time_url")
+        provider = config.get_url("real_time_url")
         # Only look at recent stations for real-time data to improve speed
         starttime = (datetime.date.today() - datetime.timedelta(days=14)).isoformat()
     elif provider is None:
